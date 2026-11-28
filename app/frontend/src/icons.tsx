@@ -44,3 +44,5 @@ export const IconSpinner = (p: P) => <S {...p} className={'spin ' + (p.className
 export const IconDoc = (p: P) => <S {...p}><path d="M4 1.75h5l3 3v9.5H4z" /><path d="M9 1.75v3h3M6 8h4M6 10.5h4" /></S>
 export const IconEraser = (p: P) => <S {...p}><path d="M9.5 2.75 13.25 6.5 7.5 12.25H4.75L2.75 10.25z" /><path d="M6.25 6 10 9.75M7.5 12.25h5.75" /></S>
 export const IconCursor = (p: P) => <S {...p}><path d="M3.5 2.75h9M3.5 13.25h9M8 2.75v10.5" /></S>
+export const IconArrowLeft = (p: P) => <S {...p}><path d="M13 8H3M7 4L3 8l4 4" /></S>
+export const IconSwap = (p: P) => <S {...p}><path d="M2.5 5.5h11M10.5 2.5l3 3-3 3M13.5 10.5h-11M5.5 7.5l-3 3 3 3" /></S>

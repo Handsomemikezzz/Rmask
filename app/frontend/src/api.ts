@@ -60,8 +60,9 @@ export type Status = {
   keyStorage: string
   version: string
   devMode: boolean
+  language: 'en' | 'zh'
 }
-export type Settings = { clipboardClearSeconds: number }
+export type Settings = { clipboardClearSeconds: number; language: '' | 'en' | 'zh' }
 
 type Go = {
   Status(): Promise<Status>
@@ -79,6 +80,7 @@ type Go = {
   SetLimit(n: number): Promise<Summary[] | null>
   GetSettings(): Promise<Settings>
   SetSettings(s: Settings): Promise<Settings>
+  SetLanguage(lang: string): Promise<string>
   ReadClipboard(): Promise<string>
   CopyText(s: string): Promise<void>
 }

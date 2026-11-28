@@ -241,6 +241,7 @@ export namespace main {
 	
 	export class Settings {
 	    clipboardClearSeconds: number;
+	    language: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -249,6 +250,7 @@ export namespace main {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.clipboardClearSeconds = source["clipboardClearSeconds"];
+	        this.language = source["language"];
 	    }
 	}
 	export class Status {
@@ -261,6 +263,7 @@ export namespace main {
 	    keyStorage: string;
 	    version: string;
 	    devMode: boolean;
+	    language: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Status(source);
@@ -277,6 +280,7 @@ export namespace main {
 	        this.keyStorage = source["keyStorage"];
 	        this.version = source["version"];
 	        this.devMode = source["devMode"];
+	        this.language = source["language"];
 	    }
 	}
 

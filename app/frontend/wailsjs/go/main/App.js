@@ -58,6 +58,10 @@ export function RevealRestored() {
   return window['go']['main']['App']['RevealRestored']();
 }
 
+export function SetLanguage(arg1) {
+  return window['go']['main']['App']['SetLanguage'](arg1);
+}
+
 export function SetLimit(arg1) {
   return window['go']['main']['App']['SetLimit'](arg1);
 }

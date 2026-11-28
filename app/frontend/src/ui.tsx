@@ -1,4 +1,5 @@
 import { createContext, forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { useT } from './i18n'
 import { IconAlert, IconCheck, IconInfo } from './icons'
 
 // ---- highlight editor -----------------------------------------------------
@@ -13,6 +14,7 @@ type EditorProps = {
   onSelect?: (selected: string) => void
   onPaste?: () => void
   label: string
+  placeholder?: string
   autoFocus?: boolean
 }
 
@@ -20,7 +22,7 @@ export type EditorHandle = { focus(): void; selection(): string }
 
 /** A textarea with highlights drawn behind it, kept in the same metrics. */
 export const HighlightEditor = forwardRef<EditorHandle, EditorProps>(function HighlightEditor(
-  { value, onChange, marks, hot, onSelect, onPaste, label, autoFocus }, ref) {
+  { value, onChange, marks, hot, onSelect, onPaste, label, placeholder, autoFocus }, ref) {
   const ta = useRef<HTMLTextAreaElement>(null)
   const back = useRef<HTMLDivElement>(null)
 
@@ -58,6 +60,7 @@ export const HighlightEditor = forwardRef<EditorHandle, EditorProps>(function Hi
       <textarea
         ref={ta}
         aria-label={label}
+        placeholder={placeholder}
         value={value}
         autoFocus={autoFocus}
         spellCheck={false}
@@ -114,6 +117,7 @@ const ConfirmCtx = createContext<(c: Confirm) => Promise<boolean>>(async () => f
 export const useConfirm = () => useContext(ConfirmCtx)
 
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
+  const t = useT()
   const [c, setC] = useState<(Confirm & { resolve: (b: boolean) => void }) | null>(null)
   const ask = useCallback((x: Confirm) => new Promise<boolean>((resolve) => setC({ ...x, resolve })), [])
   const close = (b: boolean) => {
@@ -139,7 +143,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
             <h2>{c.title}</h2>
             <p>{c.body}</p>
             <div className="buttons">
-              <button className="btn" onClick={() => close(false)}>Cancel</button>
+              <button className="btn" onClick={() => close(false)}>{t.common.cancel}</button>
               <button className={'btn ' + (c.danger ? 'solid-danger' : 'primary')} autoFocus onClick={() => close(true)}>{c.action}</button>
             </div>
           </div>
@@ -152,20 +156,6 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
 // ---- bits -----------------------------------------------------------------
 
 export const Kbd = ({ children }: { children: React.ReactNode }) => <span className="kbd-box">{children}</span>
-
-export function plural(n: number, one: string, many = one + 's') {
-  return `${n} ${n === 1 ? one : many}`
-}
-
-export function ago(iso: string): string {
-  const t = new Date(iso).getTime()
-  const s = Math.max(0, (Date.now() - t) / 1000)
-  if (s < 45) return 'just now'
-  if (s < 3600) return `${Math.round(s / 60)} min ago`
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`
-  const d = new Date(iso)
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-}
 
 export function useDebounced<T>(value: T, ms: number): T {
   const [v, setV] = useState(value)

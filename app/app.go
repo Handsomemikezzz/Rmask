@@ -45,8 +45,11 @@ type App struct {
 
 // Settings are the app's preferences; they hold nothing sensitive.
 type Settings struct {
-	ClipboardClearSeconds int `json:"clipboardClearSeconds"`
+	ClipboardClearSeconds int    `json:"clipboardClearSeconds"`
+	Language              string `json:"language"` // "", "en" or "zh"; "" follows the system
 }
+
+var errInvalidLanguage = errors.New("invalid language")
 
 func NewApp() *App {
 	return &App{pending: map[string]string{}, settings: Settings{ClipboardClearSeconds: 60}}
@@ -115,12 +118,13 @@ type Status struct {
 	KeyStorage string `json:"keyStorage"`
 	Version    string `json:"version"`
 	DevMode    bool   `json:"devMode"`
+	Language   string `json:"language"` // the UI language in use: "en" or "zh"
 }
 
 func (a *App) Status() Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	s := Status{DataDir: a.dataDir, KeyStorage: keyStorageName(), Version: version, DevMode: devMode}
+	s := Status{DataDir: a.dataDir, KeyStorage: keyStorageName(), Version: version, DevMode: devMode, Language: a.uiLanguage()}
 	if a.vault == nil {
 		s.ErrorKind = a.errKind
 		if a.openErr != nil {
@@ -459,18 +463,24 @@ func (a *App) GetSettings() Settings {
 	return a.settings
 }
 
+// SetSettings saves the clipboard delay; the language is set with SetLanguage.
 func (a *App) SetSettings(s Settings) (Settings, error) {
 	if s.ClipboardClearSeconds < 0 || s.ClipboardClearSeconds > 3600 {
 		return Settings{}, errors.New("invalid clipboard delay")
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.settings = s
-	b, _ := json.MarshalIndent(s, "", "  ")
+	a.settings.ClipboardClearSeconds = s.ClipboardClearSeconds
+	a.saveSettings()
+	return a.settings, nil
+}
+
+// saveSettings writes settings.json; called with mu held.
+func (a *App) saveSettings() {
+	b, _ := json.MarshalIndent(a.settings, "", "  ")
 	if err := os.MkdirAll(a.dataDir, 0o700); err == nil {
 		_ = os.WriteFile(filepath.Join(a.dataDir, "settings.json"), b, 0o600)
 	}
-	return a.settings, nil
 }
 
 func (a *App) loadSettings() {
@@ -480,6 +490,9 @@ func (a *App) loadSettings() {
 	}
 	var s Settings
 	if json.Unmarshal(b, &s) == nil && s.ClipboardClearSeconds >= 0 && s.ClipboardClearSeconds <= 3600 {
+		if !validLanguage(s.Language) {
+			s.Language = ""
+		}
 		a.settings = s
 	}
 }

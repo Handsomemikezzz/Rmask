@@ -32,6 +32,8 @@ export function RetryOpen():Promise<main.Status>;
 
 export function RevealRestored():Promise<Record<string, string>>;
 
+export function SetLanguage(arg1:string):Promise<string>;
+
 export function SetLimit(arg1:number):Promise<Array<vault.Summary>>;
 
 export function SetSettings(arg1:main.Settings):Promise<main.Settings>;

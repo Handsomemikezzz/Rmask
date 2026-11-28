@@ -58,3 +58,36 @@ func TestPreviewThenCommitKeepsPlaceholders(t *testing.T) {
 		t.Fatalf("restore: %q", r.Output)
 	}
 }
+
+// The language choice is saved with the other settings and survives a
+// restart; an unknown language is refused and a bad file falls back to "".
+func TestLanguageSetting(t *testing.T) {
+	a := NewApp()
+	a.dataDir = t.TempDir()
+	if _, err := a.SetLanguage("fr"); err == nil {
+		t.Fatal("an unknown language was accepted")
+	}
+	if use, err := a.SetLanguage("zh"); err != nil || use != langZH {
+		t.Fatalf("SetLanguage(zh) = %q, %v", use, err)
+	}
+	if _, err := a.SetSettings(Settings{ClipboardClearSeconds: 30}); err != nil {
+		t.Fatal(err)
+	}
+	b := NewApp()
+	b.dataDir = a.dataDir
+	b.loadSettings()
+	if b.settings.Language != langZH || b.settings.ClipboardClearSeconds != 30 {
+		t.Fatalf("after reload: %+v", b.settings)
+	}
+	if b.uiLanguage() != langZH || b.Status().Language != langZH {
+		t.Fatal("the saved language is not the one in use")
+	}
+	if use, _ := b.SetLanguage(""); use != systemLanguage() {
+		t.Fatalf("following the system gave %q", use)
+	}
+	for _, l := range []string{langEN, langZH} {
+		if m := b.buildMenu(l); len(m.Items) != 5 {
+			t.Fatalf("%s menu has %d top-level items", l, len(m.Items))
+		}
+	}
+}

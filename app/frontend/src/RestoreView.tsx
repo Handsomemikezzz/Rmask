@@ -1,33 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, errorText, onEvent, Problem, RestoreView as RV } from './api'
-import { IconAlert, IconCheck, IconClipboard, IconCopy, IconEraser, IconEye, IconEyeOff, IconInfo, IconLock, IconRestore, IconSpinner } from './icons'
-import { EditorHandle, HighlightEditor, Kbd, lines, Mark, plural, useDebounced, useToast } from './ui'
+import { api, onEvent, RestoreView as RV } from './api'
+import { useI18n } from './i18n'
+import { IconAlert, IconCheck, IconCopy, IconEye, IconEyeOff, IconSpinner, IconSwap } from './icons'
+import { EditorHandle, HighlightEditor, Mark, useDebounced, useToast } from './ui'
 
 type Props = {
+  tabs: React.ReactNode
   text: string
   setText: (s: string) => void
   ready: boolean
   register: (handlers: { copy?: () => void; paste?: () => void; clear?: () => void }) => void
-  onCopied: () => void
 }
 
-const reasons: Record<Problem['reason'], { title: string; body: string }> = {
-  'not-found': {
-    title: 'No mapping',
-    body: 'Not in the vault: deleted, removed by retention, or made on another Mac. Left as written.',
-  },
-  'kind-changed': {
-    title: 'Label edited',
-    body: 'The id matches a mapping but its kind was changed (e.g. PASSWORD → TOKEN). Not restored — fix the label to restore it.',
-  },
-  damaged: {
-    title: 'Damaged placeholder',
-    body: 'Starts like a placeholder but is cut short or altered. Left as written.',
-  },
-}
-
-export function RestoreView({ text, setText, ready, register, onCopied }: Props) {
+// Restore: the agent's reply on the left, the text with real values on the
+// right. Real values stay hidden until shown; placeholders that can't be
+// restored are marked in red and left as written.
+export function RestoreView({ tabs, text, setText, ready, register }: Props) {
   const toast = useToast()
+  const { t: tr, err: errorText } = useI18n()
+  const t = tr.restore
   const editor = useRef<EditorHandle>(null)
   const [view, setView] = useState<RV | null>(null)
   const [viewFor, setViewFor] = useState('')
@@ -48,26 +39,27 @@ export function RestoreView({ text, setText, ready, register, onCopied }: Props)
       .then((v) => { if (live) { setView(v); setViewFor(debounced); setError('') } })
       .catch((e) => { if (live) { setError(errorText(e)); setView(null) } })
     return () => { live = false }
-  }, [debounced, ready])
+  }, [debounced, ready, errorText])
 
   useEffect(() => setCopied(false), [text])
   useEffect(() => onEvent('clipboard:cleared', () => {
     setClearsAt(null)
-    toast({ kind: 'info', title: 'Clipboard cleared', sub: 'The restored text with real secrets is no longer on the clipboard.' })
-  }), [toast])
+    toast({ kind: 'info', title: t.clipboardCleared, sub: t.clipboardClearedSub })
+  }), [toast, t])
   useEffect(() => {
     if (!clearsAt) return
-    const t = setInterval(() => {
+    const id = setInterval(() => {
       setNow(Date.now())
       if (Date.now() > clearsAt + 1500) setClearsAt(null)
     }, 500)
-    return () => clearInterval(t)
+    return () => clearInterval(id)
   }, [clearsAt])
 
-  const fresh = view && viewFor === text
+  const fresh = !!view && viewFor === text
   const restored = view?.restored ?? []
   const problems = view?.problems ?? []
   const total = restored.reduce((n, r) => n + r.count, 0)
+  const left = problems.reduce((n, p) => n + p.count, 0)
 
   const marks: Mark[] | null = useMemo(() => {
     if (!view?.segments) return null
@@ -80,7 +72,7 @@ export function RestoreView({ text, setText, ready, register, onCopied }: Props)
 
   const paste = async () => {
     const clip = await api.ReadClipboard()
-    if (!clip) { toast({ kind: 'warn', title: 'The clipboard is empty.' }); return }
+    if (!clip) { toast({ kind: 'warn', title: tr.common.clipboardEmpty }); return }
     setText(clip)
     editor.current?.focus()
   }
@@ -90,19 +82,18 @@ export function RestoreView({ text, setText, ready, register, onCopied }: Props)
     try { setRevealed(await api.RevealRestored()) } catch (e) { toast({ kind: 'error', title: errorText(e) }) }
   }
   const copy = async () => {
-    if (!text) return
+    if (!text || !fresh) return
     try {
       const r = await api.CopyRestored(text)
       setCopied(true)
-      onCopied()
       if (r.clearSeconds > 0) setClearsAt(Date.now() + r.clearSeconds * 1000)
       toast({
         kind: r.restored ? 'warn' : 'ok',
-        title: r.restored ? `Copied with ${plural(r.restored, 'real secret')}` : 'Copied — there was nothing to restore',
-        sub: r.restored ? (r.clearSeconds ? `Hidden from clipboard managers. The clipboard clears in ${r.clearSeconds}s.` : 'Hidden from clipboard managers.') : undefined,
+        title: r.restored ? t.copiedSecrets(r.restored) : t.copiedNothing,
+        sub: r.restored ? (r.clearSeconds ? t.hiddenClears(r.clearSeconds) : t.hidden) : undefined,
       }, 5000)
     } catch (e) {
-      toast({ kind: 'error', title: 'Nothing was copied', sub: errorText(e) })
+      toast({ kind: 'error', title: tr.common.nothingCopied, sub: errorText(e) })
     }
   }
 
@@ -112,154 +103,79 @@ export function RestoreView({ text, setText, ready, register, onCopied }: Props)
     register({ copy: () => handlers.current.copy(), paste: () => handlers.current.paste(), clear: () => handlers.current.clear() })
   }, [register])
 
-  const empty = !text
-  const left = clearsAt ? Math.max(0, Math.ceil((clearsAt - now) / 1000)) : 0
+  const secs = clearsAt ? Math.max(0, Math.ceil((clearsAt - now) / 1000)) : 0
 
   return (
-    <div className="content">
-      <div className="work">
-        <div className="panes">
-          <section className="pane">
-            <div className="pane-head">
-              <span className="title">Agent output</span>
-              {fresh && total > 0 && <span className="badge safe">{plural(restored.length, 'placeholder')}</span>}
-              <span className="meta">{empty ? '' : `${lines(text)} lines`}</span>
-              <div className="right">
-                {!empty && <button className="btn sm ghost" onClick={clear}><IconEraser size={13} /> Clear</button>}
-              </div>
-            </div>
-            <div className="pane-body">
-              <HighlightEditor ref={editor} label="Agent output" value={text} onChange={setText} marks={fresh ? marks : null} hot={hot} autoFocus />
-              {empty && (
-                <div className="empty">
-                  <div className="glyph"><IconRestore size={24} /></div>
-                  <h3>Paste the agent's reply</h3>
-                  <p>Every Rmask placeholder whose mapping is in your vault is put back. Everything the agent changed around it stays as it is.</p>
-                  <button className="btn" onClick={paste}><IconClipboard size={14} /> Paste <span className="kbd">⌘V</span></button>
-                </div>
-              )}
-            </div>
-          </section>
-
-          <section className="pane real">
-            <div className="pane-head">
-              <span className="title">Restored</span>
-              {fresh && total > 0 && <span className="badge real"><IconLock size={11} /> Contains real secrets</span>}
-              <div className="right">
-                {fresh && total > 0 && (
-                  <button className="btn sm ghost" onClick={reveal} title={revealed ? 'Hide values' : 'Show the real values'}>
-                    {revealed ? <><IconEyeOff size={13} /> Hide values</> : <><IconEye size={13} /> Reveal values</>}
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="pane-body">
-              {error ? (
-                <div className="empty quiet"><div className="glyph"><IconAlert size={22} /></div><p>{error}</p></div>
-              ) : fresh && view ? (
-                <>
-                  {total === 0 && problems.length === 0 && (
-                    <div className="banner info float-banner"><IconInfo size={15} /><div className="grow">No Rmask placeholders in this text — nothing to restore.</div></div>
-                  )}
-                  <pre className="code" style={total === 0 && problems.length === 0 ? { paddingTop: 56 } : undefined}>
-                    {(view.segments ?? []).map((s, i) => {
-                      if (s.kind === 'text') return <span key={i}>{s.text}</span>
-                      if (s.kind === 'problem') {
-                        const p = problems[s.ref]
-                        return <span key={i} className={'chip problem' + (hot === 1000 + s.ref ? ' hot' : '')} title={reasons[p.reason].title}
-                          onMouseEnter={() => setHot(1000 + s.ref)} onMouseLeave={() => setHot(null)}>{s.text}</span>
-                      }
-                      const r = restored[s.ref]
-                      const v = revealed?.[r.placeholder]
-                      return (
-                        <span key={i} className={'chip real' + (hot === s.ref ? ' hot' : '')} title={`${r.placeholder}${r.field ? ' · ' + r.field : ''}`}
-                          onMouseEnter={() => setHot(s.ref)} onMouseLeave={() => setHot(null)}>
-                          {v ?? `••• ${r.field || r.kind} •••`}
-                        </span>
-                      )
-                    })}
-                  </pre>
-                </>
-              ) : (
-                <div className="empty quiet">
-                  {text ? <IconSpinner size={20} /> : <>
-                    <div className="glyph"><IconLock size={22} /></div>
-                    <p>The restored text appears here. Real values stay hidden until you reveal them, and are only copied on request.</p>
-                  </>}
-                </div>
-              )}
-            </div>
-          </section>
-        </div>
-
-        <div className="actionbar">
-          <div className="status">
-            {empty ? <><span>Paste the agent's reply to restore it</span><Kbd>⌘V</Kbd></>
-              : !fresh ? <><IconSpinner size={14} /><span>Looking up placeholders…</span></>
-              : total === 0 && problems.length === 0 ? <><IconInfo size={15} /><span>No placeholders found.</span></>
-              : <>
-                  {problems.length ? <IconAlert size={15} className="bad" /> : <IconCheck size={15} className="ok" />}
-                  <span>
-                    <b>{plural(total, 'placeholder')}</b> restored
-                    {problems.length > 0 && <> · <span className="bad">{problems.reduce((n, p) => n + p.count, 0)} left as written</span></>}
-                    {left > 0 && <> · clipboard clears in {left}s</>}
-                  </span>
-                </>}
-          </div>
-          <div className="spacer" />
-          <button className={'btn primary real' + (copied ? ' done' : '')} disabled={!ready || empty || !fresh} onClick={copy}>
-            {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-            {copied ? 'Copied' : 'Copy restored'} <kbd>⌘↵</kbd>
-          </button>
-        </div>
+    <div className="workspace">
+      <div className="col">
+        {tabs}
+        <section className="card">
+          <HighlightEditor ref={editor} label={tr.shell.titles.restore[0]} placeholder={t.input}
+            value={text} onChange={setText} marks={fresh ? marks : null} hot={hot} autoFocus />
+        </section>
       </div>
 
-      <aside className="inspector">
-        <div className="inspector-scroll">
-          <div className="summary">
-            <div className="stat real"><div className="n">{total}</div><div className="l">restored</div></div>
-            <div className="stat"><div className="n">{restored.length}</div><div className="l">distinct</div></div>
-            <div className={'stat' + (problems.length ? ' warn' : '')}><div className="n">{problems.reduce((n, p) => n + p.count, 0)}</div><div className="l">not restored</div></div>
+      <div className="gutter" aria-hidden="true"><IconSwap size={16} /></div>
+
+      <div className="col">
+        <div className="tabs-space" />
+        <section className={'card out real' + (total > 0 ? ' has-real' : '')}>
+          <div className="out-actions">
+            {fresh && total > 0 && (
+              <button className="icon-btn" onClick={reveal} title={revealed ? t.hide : t.reveal} aria-label={revealed ? t.hide : t.reveal}>
+                {revealed ? <IconEyeOff size={14} /> : <IconEye size={14} />}
+              </button>
+            )}
+            <button className={'copy real' + (copied ? ' done' : '')} disabled={!ready || !text || !fresh} onClick={copy} title="⌘↵">
+              {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
+              {copied ? tr.common.copied : t.copy}
+            </button>
           </div>
 
-          {problems.length > 0 && <>
-            <div className="section-title">Needs attention <span className="n">{problems.length}</span></div>
-            {problems.map((p, i) => (
-              <div key={i} className={'item' + (hot === 1000 + i ? ' hot' : '')} onMouseEnter={() => setHot(1000 + i)} onMouseLeave={() => setHot(null)}>
-                <IconAlert size={15} className="bad" />
-                <div className="item-main">
-                  <div className="item-top"><b style={{ fontSize: 12 }}>{reasons[p.reason].title}</b>{p.count > 1 && <span className="item-count">×{p.count}</span>}</div>
-                  <div className="item-ph" style={{ color: 'var(--danger)' }}>{p.text}</div>
-                  <div className="item-note">{reasons[p.reason].body}</div>
-                </div>
-              </div>
-            ))}
-          </>}
+          {error ? (
+            <div className="out-note bad"><IconAlert size={16} /><div>{error}</div></div>
+          ) : !text ? (
+            <div className="out-note">{t.output}</div>
+          ) : !fresh || !view ? (
+            <div className="out-note"><IconSpinner size={16} /></div>
+          ) : (
+            <pre className="code">
+              <span className={'copy-space' + (total > 0 ? ' wide' : '')} />
+              {(view.segments ?? []).map((s, i) => {
+                if (s.kind === 'text') return <span key={i}>{s.text}</span>
+                if (s.kind === 'problem') {
+                  const p = problems[s.ref]
+                  const why = t.reasons[p.reason]
+                  return <span key={i} className={'chip problem' + (hot === 1000 + s.ref ? ' hot' : '')}
+                    title={why ? `${why.title}: ${why.body}` : p.reason}
+                    onMouseEnter={() => setHot(1000 + s.ref)} onMouseLeave={() => setHot(null)}>{s.text}</span>
+                }
+                const r = restored[s.ref]
+                const v = revealed?.[r.placeholder]
+                const title = [r.placeholder, r.field, r.review ? t.review : ''].filter(Boolean).join(' · ')
+                return (
+                  <span key={i} className={'chip real' + (hot === s.ref ? ' hot' : '')} title={title}
+                    onMouseEnter={() => setHot(s.ref)} onMouseLeave={() => setHot(null)}>
+                    {v ?? `••• ${r.field || tr.kinds[r.kind] || r.kind} •••`}
+                  </span>
+                )
+              })}
+            </pre>
+          )}
 
-          <div className="section-title">Restored <span className="n">{restored.length}</span></div>
-          {restored.length === 0 && <div className="item-note" style={{ padding: '0 2px' }}>{empty ? 'Placeholders found in the reply are listed here.' : 'None of the placeholders are in the vault.'}</div>}
-          {restored.map((r, i) => (
-            <div key={r.placeholder} className={'item' + (hot === i ? ' hot' : '')} onMouseEnter={() => setHot(i)} onMouseLeave={() => setHot(null)}>
-              <IconCheck size={15} className="ok" />
-              <div className="item-main">
-                <div className="item-top">
-                  <span className={'kind ' + r.kind}>{r.kind.replace('_', ' ')}</span>
-                  <span className="item-field">{r.field || '—'}</span>
-                  {r.count > 1 && <span className="item-count">×{r.count}</span>}
-                </div>
-                <div className="item-ph">{r.placeholder}</div>
-                <div className="item-meta"><span>{r.hint}</span></div>
-                {r.review && <div className="item-note" style={{ color: 'var(--secret)' }}>The value has quotes, backslashes or spaces — check its quoting if the agent moved it into another format.</div>}
-              </div>
+          {fresh && !error && (
+            <div className={'out-foot' + (left ? ' bad' : '')}>
+              {left > 0 && <IconAlert size={12} />}
+              {[
+                total > 0 ? t.footer(total) : '',
+                left > 0 ? t.footerProblems(left) : '',
+                total === 0 && left === 0 ? t.footerNone : '',
+                secs > 0 ? t.clears(secs) : '',
+              ].filter(Boolean).join(' · ')}
             </div>
-          ))}
-
-          <div className="section-title">How restore works</div>
-          <div className="item-note" style={{ padding: '0 2px' }}>
-            Only exact placeholders are restored, in any letter case. Anything else — renamed fields, new lines, reformatted files — is kept exactly as the agent wrote it. Nothing is guessed.
-          </div>
-        </div>
-      </aside>
+          )}
+        </section>
+      </div>
     </div>
   )
 }
