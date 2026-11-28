@@ -1,0 +1,115 @@
+// Typed access to the Go side (app.go). Wails exposes bound methods on
+// window.go.main.App; in `wails dev` the same calls work from a browser.
+
+export type Item = {
+  value: string
+  kind: string
+  placeholder: string
+  field: string
+  rule: string
+  detector: string
+  confidence: 'high' | 'medium' | 'low'
+  selected: boolean
+  new: boolean
+  count: number
+  hint: string
+}
+export type Segment = { text: string; item: number }
+export type Analysis = {
+  output: string
+  items: Item[] | null
+  input: Segment[] | null
+  masked: Segment[] | null
+  existing: string[] | null
+  warnings: string[] | null
+}
+export type Summary = {
+  placeholder: string
+  kind: string
+  field: string
+  hint: string
+  batch: string
+  created: string
+  used: string
+  latest: boolean
+}
+export type CopyMaskedResult = {
+  analysis: Analysis
+  masked: number
+  added: number
+  reused: number
+  evicted: Summary[] | null
+  count: number
+}
+export type RestoreSegment = { text: string; kind: 'text' | 'restored' | 'problem'; ref: number; source?: string }
+export type RestoredInfo = { placeholder: string; kind: string; count: number; review: boolean; field: string; hint: string }
+export type Problem = { text: string; reason: 'not-found' | 'kind-changed' | 'damaged'; count: number }
+export type RestoreView = {
+  segments: RestoreSegment[] | null
+  restored: RestoredInfo[] | null
+  problems: Problem[] | null
+  length: number
+}
+export type Status = {
+  ready: boolean
+  error: string
+  errorKind: '' | 'keychain' | 'undecryptable'
+  count: number
+  limit: number
+  dataDir: string
+  keyStorage: string
+  version: string
+  devMode: boolean
+}
+export type Settings = { clipboardClearSeconds: number }
+
+type Go = {
+  Status(): Promise<Status>
+  RetryOpen(): Promise<Status>
+  ResetVault(): Promise<Status>
+  Analyze(text: string, ignore: string[], include: string[]): Promise<Analysis>
+  CopyMasked(text: string, ignore: string[], include: string[]): Promise<CopyMaskedResult>
+  Discard(): Promise<void>
+  Restore(text: string): Promise<RestoreView>
+  RevealRestored(): Promise<Record<string, string>>
+  CopyRestored(text: string): Promise<{ restored: number; clearSeconds: number }>
+  ListVault(): Promise<Summary[] | null>
+  DeleteMappings(placeholders: string[]): Promise<number>
+  ClearVault(): Promise<void>
+  SetLimit(n: number): Promise<Summary[] | null>
+  GetSettings(): Promise<Settings>
+  SetSettings(s: Settings): Promise<Settings>
+  ReadClipboard(): Promise<string>
+  CopyText(s: string): Promise<void>
+}
+
+declare global {
+  interface Window {
+    go?: { main?: { App?: Go } }
+    runtime?: {
+      EventsOn(name: string, cb: (...args: any[]) => void): () => void
+    }
+  }
+}
+
+function go(): Go {
+  const app = window.go?.main?.App
+  if (!app) throw new Error('Rmask backend is not connected')
+  return app
+}
+
+export const api = new Proxy({} as Go, {
+  get: (_t, name: string) => (...args: unknown[]) => (go() as any)[name](...args),
+})
+
+export function onEvent(name: string, cb: (...args: any[]) => void): () => void {
+  return window.runtime?.EventsOn(name, cb) ?? (() => {})
+}
+
+export function errorText(e: unknown): string {
+  if (typeof e === 'string') return e
+  if (e instanceof Error) return e.message
+  return 'Something went wrong'
+}
+
+export const isApp = () => !!(window as any).webkit?.messageHandlers?.external

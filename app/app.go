@@ -1,0 +1,494 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"rmask/core/engine"
+	"rmask/core/vault"
+)
+
+const version = "0.1.0"
+
+type keyProvider = vault.KeyProvider
+
+// App is what the UI calls. Error messages it returns never contain text,
+// values or placeholders' values; nothing here logs content.
+type App struct {
+	ctx context.Context
+
+	mu       sync.Mutex
+	dataDir  string
+	vault    *vault.Vault
+	openErr  error
+	errKind  string
+	settings Settings
+
+	// pending are placeholders made for a preview and not yet committed, so a
+	// value keeps its placeholder while the user edits; in memory only.
+	pending map[string]string // value → placeholder
+
+	// the last restore, for revealing values without sending them earlier
+	lastRestore *engine.RestoreResult
+
+	clipCount int64
+	clipTimer *time.Timer
+	clipUntil time.Time
+}
+
+// Settings are the app's preferences; they hold nothing sensitive.
+type Settings struct {
+	ClipboardClearSeconds int `json:"clipboardClearSeconds"`
+}
+
+func NewApp() *App {
+	return &App{pending: map[string]string{}, settings: Settings{ClipboardClearSeconds: 60}}
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.dataDir = dataDir()
+	a.loadSettings()
+	a.openVault(false)
+}
+
+func (a *App) shutdown(context.Context) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// a restored secret left on the clipboard by Rmask goes with it
+	if a.clipTimer != nil {
+		a.clipTimer.Stop()
+		clipboardClearIf(a.clipCount)
+	}
+}
+
+func dataDir() string {
+	base, err := os.UserConfigDir() // ~/Library/Application Support
+	if err != nil {
+		base = os.TempDir()
+	}
+	name := "Rmask"
+	if devMode {
+		name = "Rmask-dev"
+	}
+	return filepath.Join(base, name)
+}
+
+func (a *App) vaultPath() string { return filepath.Join(a.dataDir, "vault.bin") }
+
+// openVault opens the vault; called with mu held. A key is only created when
+// there is no vault file yet (or on reset), so a missing key never silently
+// orphans existing mappings.
+func (a *App) openVault(reset bool) {
+	a.vault, a.openErr, a.errKind = nil, nil, ""
+	_, statErr := os.Stat(a.vaultPath())
+	fresh := errors.Is(statErr, os.ErrNotExist)
+	v, err := vault.Open(a.vaultPath(), newKeyProvider(fresh || reset))
+	switch {
+	case err == nil:
+		a.vault = v
+	case errors.Is(err, vault.ErrUndecryptable), isKeyMissing(err):
+		a.openErr, a.errKind = err, "undecryptable"
+	default:
+		a.openErr, a.errKind = err, "keychain"
+	}
+}
+
+// ---- status ---------------------------------------------------------------
+
+type Status struct {
+	Ready      bool   `json:"ready"`
+	Error      string `json:"error"`
+	ErrorKind  string `json:"errorKind"` // keychain, undecryptable
+	Count      int    `json:"count"`
+	Limit      int    `json:"limit"`
+	DataDir    string `json:"dataDir"`
+	KeyStorage string `json:"keyStorage"`
+	Version    string `json:"version"`
+	DevMode    bool   `json:"devMode"`
+}
+
+func (a *App) Status() Status {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := Status{DataDir: a.dataDir, KeyStorage: keyStorageName(), Version: version, DevMode: devMode}
+	if a.vault == nil {
+		s.ErrorKind = a.errKind
+		if a.openErr != nil {
+			s.Error = a.openErr.Error()
+		}
+		return s
+	}
+	s.Ready, s.Count, s.Limit = true, a.vault.Len(), a.vault.Limit()
+	return s
+}
+
+// RetryOpen tries to open the vault again (after the user allowed Keychain access).
+func (a *App) RetryOpen() Status {
+	a.mu.Lock()
+	a.openVault(false)
+	a.mu.Unlock()
+	return a.Status()
+}
+
+// ResetVault moves an unreadable vault file aside and starts a new vault with
+// a new key. The old file is kept, renamed, in case the old key comes back.
+func (a *App) ResetVault() (Status, error) {
+	a.mu.Lock()
+	if _, err := os.Stat(a.vaultPath()); err == nil {
+		if _, err := vault.MoveAside(a.vaultPath()); err != nil {
+			a.mu.Unlock()
+			return a.Status(), errors.New("couldn't move the unreadable vault aside")
+		}
+	}
+	if err := resetKey(); err != nil {
+		a.mu.Unlock()
+		return a.Status(), err
+	}
+	a.openVault(true)
+	a.pending = map[string]string{}
+	a.mu.Unlock()
+	return a.Status(), nil
+}
+
+// ---- masking --------------------------------------------------------------
+
+// mappings is the vault with this window's uncommitted placeholders over it.
+type mappings struct {
+	v       *vault.Vault
+	pending map[string]string
+	byP     map[string]string
+}
+
+func (m mappings) PlaceholderFor(value string) (string, bool) {
+	if p, ok := m.v.PlaceholderFor(value); ok {
+		return p, true
+	}
+	p, ok := m.pending[value]
+	return p, ok
+}
+
+func (m mappings) ValueOf(p string) (string, bool) {
+	if v, ok := m.v.ValueOf(p); ok {
+		return v, true
+	}
+	v, ok := m.byP[p]
+	return v, ok
+}
+
+func (m mappings) PlaceholderByID(id string) (string, bool) {
+	if p, ok := m.v.PlaceholderByID(id); ok {
+		return p, true
+	}
+	for p := range m.byP {
+		if len(p) > len(id) && p[len(p)-len(id):] == id {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+func (a *App) analyze(text string, ignore, include []string) (*engine.Analysis, error) {
+	if a.vault == nil {
+		return nil, errors.New("the vault is not available")
+	}
+	byP := make(map[string]string, len(a.pending))
+	for v, p := range a.pending {
+		byP[p] = v
+	}
+	var known []engine.Known
+	for _, k := range a.vault.Known() {
+		known = append(known, engine.Known{Value: k.Value, Placeholder: k.Placeholder, Kind: k.Kind})
+	}
+	res, err := engine.Analyze(text, engine.Options{Ignore: ignore, Include: include, Known: known},
+		mappings{v: a.vault, pending: a.pending, byP: byP})
+	if err != nil {
+		return nil, err
+	}
+	for i := range res.Items {
+		it := &res.Items[i]
+		if !it.Selected {
+			continue
+		}
+		// "new" means: not in the vault yet (a preview's placeholder is
+		// remembered, but saved only on copy)
+		_, inVault := a.vault.ValueOf(it.Placeholder)
+		it.New = !inVault
+		if it.New {
+			a.pending[it.Value] = it.Placeholder
+		}
+	}
+	if len(a.pending) > 2000 {
+		a.pending = map[string]string{}
+	}
+	return res, nil
+}
+
+// Analyze previews masking; nothing is stored.
+func (a *App) Analyze(text string, ignore, include []string) (*engine.Analysis, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.analyze(text, ignore, include)
+}
+
+type CopyMaskedResult struct {
+	Analysis *engine.Analysis `json:"analysis"`
+	Masked   int              `json:"masked"`
+	Added    int              `json:"added"`
+	Reused   int              `json:"reused"`
+	Evicted  []vault.Summary  `json:"evicted"`
+	Count    int              `json:"count"`
+}
+
+// CopyMasked masks text, saves the new mappings, and only then puts the masked
+// text on the clipboard. If any step fails, nothing is copied.
+func (a *App) CopyMasked(text string, ignore, include []string) (*CopyMaskedResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	res, err := a.analyze(text, ignore, include)
+	if err != nil {
+		return nil, err
+	}
+	var add []vault.New
+	var reuse []string
+	n := 0
+	for _, it := range res.Items {
+		if !it.Selected {
+			continue
+		}
+		n++
+		if _, ok := a.vault.ValueOf(it.Placeholder); ok {
+			reuse = append(reuse, it.Placeholder)
+			continue
+		}
+		add = append(add, vault.New{Placeholder: it.Placeholder, Value: it.Value, Kind: it.Kind, Field: it.Field, Hint: it.Hint})
+	}
+	cr, err := a.vault.Commit(add, reuse)
+	if err != nil {
+		return nil, errors.New("couldn't save the mappings, so nothing was copied")
+	}
+	for _, x := range add {
+		delete(a.pending, x.Value)
+	}
+	for i := range res.Items {
+		res.Items[i].New = false // saved now
+	}
+	if _, err := clipboardSet(res.Output, false); err != nil {
+		return nil, err
+	}
+	a.cancelClipboardClear() // the clipboard no longer holds a restored secret
+	return &CopyMaskedResult{Analysis: res, Masked: n, Added: cr.Added, Reused: cr.Reused, Evicted: cr.Evicted, Count: a.vault.Len()}, nil
+}
+
+// Discard forgets uncommitted placeholders (the user cleared the input).
+func (a *App) Discard() {
+	a.mu.Lock()
+	a.pending = map[string]string{}
+	a.lastRestore = nil
+	a.mu.Unlock()
+}
+
+// ---- restoring ------------------------------------------------------------
+
+// RestoreView is a restore result without the restored values: the UI shows
+// where values go back and asks for them only when the user reveals them.
+type RestoreView struct {
+	Segments []engine.RestoreSegment `json:"segments"`
+	Restored []RestoredInfo          `json:"restored"`
+	Problems []engine.Problem        `json:"problems"`
+	Length   int                     `json:"length"`
+}
+
+type RestoredInfo struct {
+	engine.Restored
+	Field string `json:"field"`
+	Hint  string `json:"hint"`
+}
+
+func (a *App) Restore(text string) (*RestoreView, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.vault == nil {
+		return nil, errors.New("the vault is not available")
+	}
+	r := engine.Restore(text, a.vault)
+	a.lastRestore = &r
+	info := map[string]vault.Summary{}
+	for _, s := range a.vault.List() {
+		info[s.Placeholder] = s
+	}
+	view := &RestoreView{Problems: r.Problems, Length: len(r.Output)}
+	for _, x := range r.Restored {
+		s := info[x.Placeholder]
+		view.Restored = append(view.Restored, RestoredInfo{Restored: x, Field: s.Field, Hint: s.Hint})
+	}
+	for _, seg := range r.Segments {
+		if seg.Kind == "restored" {
+			seg.Text = "" // the value stays in Go until revealed or copied
+		}
+		view.Segments = append(view.Segments, seg)
+	}
+	return view, nil
+}
+
+// RevealRestored returns the values of the last restore, by placeholder.
+func (a *App) RevealRestored() (map[string]string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lastRestore == nil {
+		return nil, errors.New("nothing to reveal")
+	}
+	out := map[string]string{}
+	for _, seg := range a.lastRestore.Segments {
+		if seg.Kind == "restored" {
+			out[a.lastRestore.Restored[seg.Ref].Placeholder] = seg.Text
+		}
+	}
+	return out, nil
+}
+
+type CopyRestoredResult struct {
+	Restored     int `json:"restored"`
+	ClearSeconds int `json:"clearSeconds"`
+}
+
+// CopyRestored restores text and copies it, marked concealed so clipboard
+// managers skip it, and clears it after the configured delay unless the user
+// copied something else meanwhile.
+func (a *App) CopyRestored(text string) (*CopyRestoredResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.vault == nil {
+		return nil, errors.New("the vault is not available")
+	}
+	r := engine.Restore(text, a.vault)
+	n, err := clipboardSet(r.Output, true)
+	if err != nil {
+		return nil, err
+	}
+	total := 0
+	for _, x := range r.Restored {
+		total += x.Count
+	}
+	a.cancelClipboardClear()
+	secs := a.settings.ClipboardClearSeconds
+	if total > 0 && secs > 0 {
+		a.clipCount = n
+		a.clipUntil = time.Now().Add(time.Duration(secs) * time.Second)
+		a.clipTimer = time.AfterFunc(time.Duration(secs)*time.Second, func() {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if clipboardClearIf(a.clipCount) && a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "clipboard:cleared")
+			}
+			a.clipTimer = nil
+		})
+	} else {
+		secs = 0
+	}
+	return &CopyRestoredResult{Restored: total, ClearSeconds: secs}, nil
+}
+
+func (a *App) cancelClipboardClear() {
+	if a.clipTimer != nil {
+		a.clipTimer.Stop()
+		a.clipTimer = nil
+	}
+}
+
+// ---- vault ----------------------------------------------------------------
+
+func (a *App) ListVault() ([]vault.Summary, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.vault == nil {
+		return nil, errors.New("the vault is not available")
+	}
+	return a.vault.List(), nil
+}
+
+func (a *App) DeleteMappings(placeholders []string) (int, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.vault == nil {
+		return 0, errors.New("the vault is not available")
+	}
+	n, err := a.vault.Delete(placeholders...)
+	if err != nil {
+		return 0, errors.New("couldn't delete the mappings")
+	}
+	return n, nil
+}
+
+func (a *App) ClearVault() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.vault == nil {
+		return errors.New("the vault is not available")
+	}
+	if err := a.vault.Clear(); err != nil {
+		return errors.New("couldn't clear the vault")
+	}
+	a.pending = map[string]string{}
+	return nil
+}
+
+func (a *App) SetLimit(n int) ([]vault.Summary, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.vault == nil {
+		return nil, errors.New("the vault is not available")
+	}
+	return a.vault.SetLimit(n)
+}
+
+// ---- settings and clipboard -----------------------------------------------
+
+func (a *App) GetSettings() Settings {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.settings
+}
+
+func (a *App) SetSettings(s Settings) (Settings, error) {
+	if s.ClipboardClearSeconds < 0 || s.ClipboardClearSeconds > 3600 {
+		return Settings{}, errors.New("invalid clipboard delay")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.settings = s
+	b, _ := json.MarshalIndent(s, "", "  ")
+	if err := os.MkdirAll(a.dataDir, 0o700); err == nil {
+		_ = os.WriteFile(filepath.Join(a.dataDir, "settings.json"), b, 0o600)
+	}
+	return a.settings, nil
+}
+
+func (a *App) loadSettings() {
+	b, err := os.ReadFile(filepath.Join(a.dataDir, "settings.json"))
+	if err != nil {
+		return
+	}
+	var s Settings
+	if json.Unmarshal(b, &s) == nil && s.ClipboardClearSeconds >= 0 && s.ClipboardClearSeconds <= 3600 {
+		a.settings = s
+	}
+}
+
+// ReadClipboard returns the clipboard's text, for the Paste buttons.
+func (a *App) ReadClipboard() string { return clipboardGet() }
+
+// CopyText copies a non-secret string (a placeholder name).
+func (a *App) CopyText(s string) error {
+	_, err := clipboardSet(s, false)
+	return err
+}

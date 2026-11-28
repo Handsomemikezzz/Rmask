@@ -1,0 +1,5 @@
+app/build/bin/
+app/frontend/node_modules/
+app/frontend/dist/
+!app/frontend/dist/.keep
+.DS_Store

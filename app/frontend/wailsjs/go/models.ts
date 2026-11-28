@@ -1,0 +1,335 @@
+export namespace engine {
+	
+	export class Segment {
+	    text: string;
+	    item: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Segment(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.text = source["text"];
+	        this.item = source["item"];
+	    }
+	}
+	export class Item {
+	    value: string;
+	    kind: string;
+	    placeholder: string;
+	    field: string;
+	    rule: string;
+	    detector: string;
+	    confidence: string;
+	    selected: boolean;
+	    new: boolean;
+	    count: number;
+	    hint: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Item(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.value = source["value"];
+	        this.kind = source["kind"];
+	        this.placeholder = source["placeholder"];
+	        this.field = source["field"];
+	        this.rule = source["rule"];
+	        this.detector = source["detector"];
+	        this.confidence = source["confidence"];
+	        this.selected = source["selected"];
+	        this.new = source["new"];
+	        this.count = source["count"];
+	        this.hint = source["hint"];
+	    }
+	}
+	export class Analysis {
+	    output: string;
+	    items: Item[];
+	    input: Segment[];
+	    masked: Segment[];
+	    existing: string[];
+	    warnings: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Analysis(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.output = source["output"];
+	        this.items = this.convertValues(source["items"], Item);
+	        this.input = this.convertValues(source["input"], Segment);
+	        this.masked = this.convertValues(source["masked"], Segment);
+	        this.existing = source["existing"];
+	        this.warnings = source["warnings"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class Problem {
+	    text: string;
+	    reason: string;
+	    count: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Problem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.text = source["text"];
+	        this.reason = source["reason"];
+	        this.count = source["count"];
+	    }
+	}
+	export class RestoreSegment {
+	    text: string;
+	    kind: string;
+	    ref: number;
+	    source?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RestoreSegment(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.text = source["text"];
+	        this.kind = source["kind"];
+	        this.ref = source["ref"];
+	        this.source = source["source"];
+	    }
+	}
+
+}
+
+export namespace main {
+	
+	export class CopyMaskedResult {
+	    analysis?: engine.Analysis;
+	    masked: number;
+	    added: number;
+	    reused: number;
+	    evicted: vault.Summary[];
+	    count: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new CopyMaskedResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.analysis = this.convertValues(source["analysis"], engine.Analysis);
+	        this.masked = source["masked"];
+	        this.added = source["added"];
+	        this.reused = source["reused"];
+	        this.evicted = this.convertValues(source["evicted"], vault.Summary);
+	        this.count = source["count"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class CopyRestoredResult {
+	    restored: number;
+	    clearSeconds: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new CopyRestoredResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.restored = source["restored"];
+	        this.clearSeconds = source["clearSeconds"];
+	    }
+	}
+	export class RestoredInfo {
+	    placeholder: string;
+	    kind: string;
+	    count: number;
+	    review: boolean;
+	    field: string;
+	    hint: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RestoredInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.placeholder = source["placeholder"];
+	        this.kind = source["kind"];
+	        this.count = source["count"];
+	        this.review = source["review"];
+	        this.field = source["field"];
+	        this.hint = source["hint"];
+	    }
+	}
+	export class RestoreView {
+	    segments: engine.RestoreSegment[];
+	    restored: RestoredInfo[];
+	    problems: engine.Problem[];
+	    length: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new RestoreView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.segments = this.convertValues(source["segments"], engine.RestoreSegment);
+	        this.restored = this.convertValues(source["restored"], RestoredInfo);
+	        this.problems = this.convertValues(source["problems"], engine.Problem);
+	        this.length = source["length"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class Settings {
+	    clipboardClearSeconds: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Settings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.clipboardClearSeconds = source["clipboardClearSeconds"];
+	    }
+	}
+	export class Status {
+	    ready: boolean;
+	    error: string;
+	    errorKind: string;
+	    count: number;
+	    limit: number;
+	    dataDir: string;
+	    keyStorage: string;
+	    version: string;
+	    devMode: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Status(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ready = source["ready"];
+	        this.error = source["error"];
+	        this.errorKind = source["errorKind"];
+	        this.count = source["count"];
+	        this.limit = source["limit"];
+	        this.dataDir = source["dataDir"];
+	        this.keyStorage = source["keyStorage"];
+	        this.version = source["version"];
+	        this.devMode = source["devMode"];
+	    }
+	}
+
+}
+
+export namespace vault {
+	
+	export class Summary {
+	    placeholder: string;
+	    kind: string;
+	    field: string;
+	    hint: string;
+	    batch: string;
+	    // Go type: time
+	    created: any;
+	    // Go type: time
+	    used: any;
+	    latest: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Summary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.placeholder = source["placeholder"];
+	        this.kind = source["kind"];
+	        this.field = source["field"];
+	        this.hint = source["hint"];
+	        this.batch = source["batch"];
+	        this.created = this.convertValues(source["created"], null);
+	        this.used = this.convertValues(source["used"], null);
+	        this.latest = source["latest"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
