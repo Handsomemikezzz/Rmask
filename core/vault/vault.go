@@ -24,8 +24,11 @@ import (
 
 // DefaultLimit is the retention target: the vault keeps about this many
 // mappings, dropping the least recently used first, but never one created or
-// reused by the most recent mask.
-const DefaultLimit = 30
+// reused by the most recent mask. MaxLimit is the highest target it accepts.
+const (
+	DefaultLimit = 2000
+	MaxLimit     = 200000
+)
 
 const (
 	magic   = "RMV1"
@@ -334,8 +337,8 @@ func (v *Vault) Clear() error {
 
 // SetLimit changes the retention target and trims to it (sparing the latest batch).
 func (v *Vault) SetLimit(n int) ([]Summary, error) {
-	if n < 1 || n > 10000 {
-		return nil, fmt.Errorf("vault: the limit must be between 1 and 10000")
+	if n < 1 || n > MaxLimit {
+		return nil, fmt.Errorf("vault: the limit must be between 1 and %d", MaxLimit)
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()

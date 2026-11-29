@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"rmask/core/detect"
+	"rmask/core/policy"
 )
 
 // MaxInput is the largest text Analyze accepts.
@@ -46,6 +47,13 @@ type Options struct {
 	Ignore    []string          // values never masked (the user unticked them)
 	Include   []string          // values always masked (selected by hand, or accepted suggestions)
 	Known     []Known           // values masked before, from the vault
+
+	// Policy is what the user decided about detection (package policy); nil
+	// keeps the defaults. Per kind it turns findings off or into suggestions;
+	// it adds the user's words and custom rules, which are always masked; and
+	// its Allow values are never masked unless selected by hand (Include).
+	// Heuristic=false leaves out the entropy heuristic when Detectors is nil.
+	Policy *policy.Config
 }
 
 // Item is one distinct value found in the text.
@@ -110,9 +118,24 @@ func Analyze(text string, o Options, m Mappings) (*Analysis, error) {
 	dets := o.Detectors
 	if dets == nil {
 		dets = detect.Default()
+		if o.Policy != nil && !o.Policy.Heuristic {
+			dets = []detect.Detector{detect.Rules{}}
+		}
 	}
 	ignore := toSet(o.Ignore)
 	include := toSet(o.Include)
+	var allow map[string]bool
+	userDets := map[int]bool{} // indexes into dets of the user's own rules
+	if o.Policy != nil {
+		if err := o.Policy.Validate(); err != nil {
+			return nil, ErrBadPolicy
+		}
+		allow = toSet(o.Policy.Allow)
+		dets = append(append([]detect.Detector{}, dets...), userDetector{o.Policy})
+		userDets[len(dets)-1] = true
+	}
+	// allowed: a value the user said is never masked; picking it by hand wins
+	allowed := func(v string) bool { return allow[v] && !include[v] }
 
 	res := &Analysis{}
 
@@ -141,7 +164,7 @@ func Analyze(text string, o Options, m Mappings) (*Analysis, error) {
 
 	// 1. what the detectors find
 	var base []span
-	for _, d := range dets {
+	for di, d := range dets {
 		fs, err := d.Detect(text)
 		if err != nil {
 			return nil, fmt.Errorf("rmask: detector %s failed: %w", d.Name(), err)
@@ -157,14 +180,25 @@ func Analyze(text string, o Options, m Mappings) (*Analysis, error) {
 				f.Detector = d.Name()
 			}
 			v := text[f.Start:f.End]
+			if allowed(v) {
+				continue
+			}
 			sel := !ignore[v] && (f.Confidence >= detect.Medium || include[v])
+			if o.Policy != nil && !userDets[di] {
+				switch o.Policy.ActionFor(f.Kind) {
+				case policy.Off:
+					continue // (a value picked by hand is added below)
+				case policy.Suggest:
+					sel = !ignore[v] && include[v]
+				}
+			}
 			base = append(base, span{start: f.Start, end: f.End, f: f, selected: sel})
 		}
 	}
 
 	// 2. values the user selected by hand
 	for v := range include {
-		if len(v) < 2 {
+		if len(v) < 2 { // (allowed values are not skipped: picking one by hand wins)
 			continue
 		}
 		for _, at := range occurrences(text, v, false) {
@@ -194,18 +228,9 @@ func Analyze(text string, o Options, m Mappings) (*Analysis, error) {
 			}
 		}
 	}
-	for _, k := range o.Known {
-		if repeated[k.Value] || ignore[k.Value] || len(k.Value) < 8 || !repeatable(k.Value) {
-			continue
-		}
-		repeated[k.Value] = true
-		for _, at := range occurrences(text, k.Value, len(k.Value) < 12) {
-			if !protected(at, at+len(k.Value)) {
-				extra = append(extra, span{start: at, end: at + len(k.Value), selected: true, placeholder: k.Placeholder,
-					f: detect.Finding{Start: at, End: at + len(k.Value), Kind: k.Kind, Rule: "known", Confidence: detect.High, Detector: "known"}})
-			}
-		}
-	}
+	extra = append(extra, knownSpans(text, o.Known, func(v string) bool {
+		return repeated[v] || ignore[v] || allowed(v) || !repeatable(v)
+	}, protected)...)
 
 	// 4. one span per masked region; suggestions only where nothing is masked
 	var sel, unsel []span
@@ -393,6 +418,8 @@ func merge(text string, in []span) []span {
 // (an API key in API_KEY=… is an API_KEY), then a field, then the rest.
 func priority(s span) int {
 	switch {
+	case s.f.Detector == "custom":
+		return 6 // the user's own rule names a value best
 	case s.f.Detector == "rules" && s.f.Rule != "field" && s.f.Rule != "cjk-field":
 		return 5
 	case s.f.Detector == "rules":
@@ -401,7 +428,7 @@ func priority(s span) int {
 		return 3
 	case s.f.Detector == "repeat":
 		return 2
-	case s.f.Detector == "manual":
+	case s.f.Detector == "manual", s.f.Detector == "term":
 		return 1
 	}
 	return 0
@@ -448,12 +475,110 @@ func occurrences(s, v string, whole bool) []int {
 			break
 		}
 		at := i + j
-		if !whole || (at == 0 || !isAlnum(s[at-1]) || !isAlnum(v[0])) && (at+len(v) == len(s) || !isAlnum(s[at+len(v)]) || !isAlnum(v[len(v)-1])) {
+		if !whole || wholeAt(s, at, v) {
 			out = append(out, at)
 		}
 		i = at + 1
 	}
 	return out
+}
+
+// wholeAt: v at s[at:] does not continue a word on either side.
+func wholeAt(s string, at int, v string) bool {
+	return (at == 0 || !isAlnum(s[at-1]) || !isAlnum(v[0])) && (at+len(v) == len(s) || !isAlnum(s[at+len(v)]) || !isAlnum(v[len(v)-1]))
+}
+
+// knownKeyLen is the shortest known value masked again.
+const knownKeyLen = 8
+
+// knownSpans finds every occurrence of the vault's values in the text without
+// searching for each value in turn, so a preview with 200000 values costs
+// about what it costs with 200. Values are grouped by length; for each length
+// a rolling hash moves over the text once, a small bit filter turns away
+// almost every position, and only a matching hash is compared byte for byte.
+// The cost follows the text's length times the number of distinct value
+// lengths, whatever prefixes the values share (sk-proj-…, eyJhbGci…).
+//
+// Short values (under 12 bytes) must stand as whole words, as
+// occurrences(…, true) has them. A value listed twice keeps its first
+// placeholder; values skip says are left out.
+func knownSpans(text string, known []Known, skip func(string) bool, protected func(a, b int) bool) []span {
+	if len(text) < knownKeyLen || len(known) == 0 {
+		return nil
+	}
+	type group struct {
+		ids    map[uint64][]int // hash → known values
+		filter []uint64         // bit set of hashes
+		mask   uint64
+	}
+	groups := map[int]*group{}
+	seen := map[string]bool{}
+	for i, k := range known {
+		n := len(k.Value)
+		if n < knownKeyLen || n > len(text) || seen[k.Value] || skip(k.Value) {
+			continue
+		}
+		seen[k.Value] = true
+		g := groups[n]
+		if g == nil {
+			g = &group{ids: map[uint64][]int{}}
+			groups[n] = g
+		}
+		h := rollHash(k.Value)
+		g.ids[h] = append(g.ids[h], i)
+	}
+	lens := make([]int, 0, len(groups))
+	for n, g := range groups {
+		lens = append(lens, n)
+		bits := uint64(1024)
+		for bits < uint64(len(g.ids))*16 {
+			bits <<= 1
+		}
+		g.filter, g.mask = make([]uint64, bits/64), bits-1
+		for h := range g.ids {
+			b := (h >> 20) & g.mask
+			g.filter[b/64] |= 1 << (b % 64)
+		}
+	}
+	sort.Ints(lens)
+
+	var out []span
+	for _, n := range lens {
+		g := groups[n]
+		pow := uint64(1) // rollBase^(n-1)
+		for range n - 1 {
+			pow *= rollBase
+		}
+		h := rollHash(text[:n])
+		for at := 0; ; at++ {
+			if b := (h >> 20) & g.mask; g.filter[b/64]&(1<<(b%64)) != 0 {
+				for _, i := range g.ids[h] {
+					k := known[i]
+					if text[at:at+n] != k.Value || n < 12 && !wholeAt(text, at, k.Value) || protected(at, at+n) {
+						continue
+					}
+					out = append(out, span{start: at, end: at + n, selected: true, placeholder: k.Placeholder,
+						f: detect.Finding{Start: at, End: at + n, Kind: k.Kind, Rule: "known", Confidence: detect.High, Detector: "known"}})
+				}
+			}
+			if at+n >= len(text) {
+				break
+			}
+			h = (h-uint64(text[at])*pow)*rollBase + uint64(text[at+n])
+		}
+	}
+	return out
+}
+
+const rollBase = 1099511628211 // the FNV prime; any odd constant would do
+
+// rollHash is the polynomial hash knownSpans rolls over the text (mod 2^64).
+func rollHash(v string) uint64 {
+	var h uint64
+	for i := 0; i < len(v); i++ {
+		h = h*rollBase + uint64(v[i])
+	}
+	return h
 }
 
 func newPlaceholder(kind, text string, m Mappings, used map[string]bool) (string, error) {

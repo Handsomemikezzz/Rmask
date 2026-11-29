@@ -12,6 +12,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"rmask/core/engine"
+	"rmask/core/policy"
 	"rmask/core/vault"
 )
 
@@ -27,6 +28,9 @@ type App struct {
 	mu       sync.Mutex
 	dataDir  string
 	vault    *vault.Vault
+	keys     keyProvider   // the key the vault opened with; the policy file uses it too
+	policy   *policy.Store // nil until the vault is open, or when policy.bin cannot be read
+	policyOK bool          // false: policy.bin exists but could not be read (fail closed)
 	openErr  error
 	errKind  string
 	settings Settings
@@ -86,24 +90,62 @@ func dataDir() string {
 	return filepath.Join(base, name)
 }
 
-func (a *App) vaultPath() string { return filepath.Join(a.dataDir, "vault.bin") }
+func (a *App) vaultPath() string  { return filepath.Join(a.dataDir, "vault.bin") }
+func (a *App) policyPath() string { return filepath.Join(a.dataDir, "policy.bin") }
+
+// errPolicyUnreadable is all the UI is told when the detection rules cannot be
+// used: masking refuses to run rather than run without the user's rules.
+var errPolicyUnreadable = errors.New("detection rules could not be read")
+
+// onceKey asks its provider once, so the vault and the policy file are opened
+// with one Keychain read.
+type onceKey struct {
+	inner keyProvider
+	key   []byte
+	err   error
+	done  bool
+}
+
+func (k *onceKey) Key() ([]byte, error) {
+	if !k.done {
+		k.key, k.err = k.inner.Key()
+		k.done = k.err == nil
+	}
+	return k.key, k.err
+}
 
 // openVault opens the vault; called with mu held. A key is only created when
 // there is no vault file yet (or on reset), so a missing key never silently
 // orphans existing mappings.
 func (a *App) openVault(reset bool) {
 	a.vault, a.openErr, a.errKind = nil, nil, ""
+	a.keys, a.policy, a.policyOK = nil, nil, true
 	_, statErr := os.Stat(a.vaultPath())
 	fresh := errors.Is(statErr, os.ErrNotExist)
-	v, err := vault.Open(a.vaultPath(), newKeyProvider(fresh || reset))
+	kp := &onceKey{inner: newKeyProvider(fresh || reset)}
+	v, err := vault.Open(a.vaultPath(), kp)
 	switch {
 	case err == nil:
-		a.vault = v
+		a.vault, a.keys = v, kp
+		a.openPolicy()
 	case errors.Is(err, vault.ErrUndecryptable), isKeyMissing(err):
 		a.openErr, a.errKind = err, "undecryptable"
 	default:
 		a.openErr, a.errKind = err, "keychain"
 	}
+}
+
+// openPolicy opens policy.bin with the vault's key; called with mu held and the
+// vault open. A file that cannot be read is left as it is and masking refuses
+// to run until the user resets it: starting over would silently drop the
+// user's "always mask" words.
+func (a *App) openPolicy() {
+	p, err := policy.Open(a.policyPath(), a.keys)
+	if err != nil {
+		a.policy, a.policyOK = nil, false
+		return
+	}
+	a.policy, a.policyOK = p, true
 }
 
 // ---- status ---------------------------------------------------------------
@@ -119,6 +161,9 @@ type Status struct {
 	Version    string `json:"version"`
 	DevMode    bool   `json:"devMode"`
 	Language   string `json:"language"` // the UI language in use: "en" or "zh"
+	// PolicyError is "" or a fixed description when the detection rules file
+	// could not be read; masking is refused until ResetPolicy.
+	PolicyError string `json:"policyError"`
 }
 
 func (a *App) Status() Status {
@@ -133,6 +178,9 @@ func (a *App) Status() Status {
 		return s
 	}
 	s.Ready, s.Count, s.Limit = true, a.vault.Len(), a.vault.Limit()
+	if !a.policyOK {
+		s.PolicyError = errPolicyUnreadable.Error()
+	}
 	return s
 }
 
@@ -152,6 +200,13 @@ func (a *App) ResetVault() (Status, error) {
 		if _, err := vault.MoveAside(a.vaultPath()); err != nil {
 			a.mu.Unlock()
 			return a.Status(), errors.New("couldn't move the unreadable vault aside")
+		}
+	}
+	// the detection rules are encrypted with the key that is about to go
+	if _, err := os.Stat(a.policyPath()); err == nil {
+		if _, err := policy.MoveAside(a.policyPath()); err != nil {
+			a.mu.Unlock()
+			return a.Status(), errors.New("couldn't move the unreadable detection rules aside")
 		}
 	}
 	if err := resetKey(); err != nil {
@@ -201,10 +256,15 @@ func (m mappings) PlaceholderByID(id string) (string, bool) {
 	return "", false
 }
 
-func (a *App) analyze(text string, ignore, include []string) (*engine.Analysis, error) {
+// run analyzes text under the current policy and the vault; it changes nothing.
+func (a *App) run(text string, ignore, include []string) (*engine.Analysis, error) {
 	if a.vault == nil {
 		return nil, errors.New("the vault is not available")
 	}
+	if a.policy == nil {
+		return nil, errPolicyUnreadable
+	}
+	cfg := a.policy.Get()
 	byP := make(map[string]string, len(a.pending))
 	for v, p := range a.pending {
 		byP[p] = v
@@ -213,21 +273,30 @@ func (a *App) analyze(text string, ignore, include []string) (*engine.Analysis, 
 	for _, k := range a.vault.Known() {
 		known = append(known, engine.Known{Value: k.Value, Placeholder: k.Placeholder, Kind: k.Kind})
 	}
-	res, err := engine.Analyze(text, engine.Options{Ignore: ignore, Include: include, Known: known},
+	res, err := engine.Analyze(text, engine.Options{Ignore: ignore, Include: include, Known: known, Policy: &cfg},
 		mappings{v: a.vault, pending: a.pending, byP: byP})
 	if err != nil {
 		return nil, err
 	}
 	for i := range res.Items {
 		it := &res.Items[i]
-		if !it.Selected {
-			continue
+		if it.Selected {
+			// "new" means: not in the vault yet (a preview's placeholder is
+			// remembered, but saved only on copy)
+			_, inVault := a.vault.ValueOf(it.Placeholder)
+			it.New = !inVault
 		}
-		// "new" means: not in the vault yet (a preview's placeholder is
-		// remembered, but saved only on copy)
-		_, inVault := a.vault.ValueOf(it.Placeholder)
-		it.New = !inVault
-		if it.New {
+	}
+	return res, nil
+}
+
+func (a *App) analyze(text string, ignore, include []string) (*engine.Analysis, error) {
+	res, err := a.run(text, ignore, include)
+	if err != nil {
+		return nil, err
+	}
+	for _, it := range res.Items {
+		if it.Selected && it.New {
 			a.pending[it.Value] = it.Placeholder
 		}
 	}
@@ -242,6 +311,15 @@ func (a *App) Analyze(text string, ignore, include []string) (*engine.Analysis, 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.analyze(text, ignore, include)
+}
+
+// Preview masks text under the current rules for the settings page's "try it":
+// it remembers no placeholder and writes nothing, so what is typed there leaves
+// no trace.
+func (a *App) Preview(text string) (*engine.Analysis, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.run(text, nil, nil)
 }
 
 type CopyMaskedResult struct {
@@ -453,6 +531,66 @@ func (a *App) SetLimit(n int) ([]vault.Summary, error) {
 		return nil, errors.New("the vault is not available")
 	}
 	return a.vault.SetLimit(n)
+}
+
+// ---- detection rules ------------------------------------------------------
+
+// GetPolicy returns the current detection rules.
+func (a *App) GetPolicy() (policy.Config, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.vault == nil {
+		return policy.Config{}, errors.New("the vault is not available")
+	}
+	if a.policy == nil {
+		return policy.Config{}, errPolicyUnreadable
+	}
+	return a.policy.Get(), nil
+}
+
+// SetPolicy cleans up, checks and saves the rules, then returns what was
+// saved. If anything fails nothing changes.
+func (a *App) SetPolicy(c policy.Config) (policy.Config, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.vault == nil {
+		return policy.Config{}, errors.New("the vault is not available")
+	}
+	if a.policy == nil {
+		return policy.Config{}, errPolicyUnreadable
+	}
+	n := c.Normalize()
+	if err := n.Validate(); err != nil {
+		return policy.Config{}, err // fixed text, never the user's words
+	}
+	if err := a.policy.Save(n); err != nil {
+		return policy.Config{}, errors.New("couldn't save the detection rules")
+	}
+	return a.policy.Get(), nil
+}
+
+// ResetPolicy moves an unreadable policy.bin aside (kept, renamed) and starts
+// again from the defaults.
+func (a *App) ResetPolicy() (policy.Config, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.vault == nil {
+		return policy.Config{}, errors.New("the vault is not available")
+	}
+	if _, err := os.Stat(a.policyPath()); err == nil {
+		if _, err := policy.MoveAside(a.policyPath()); err != nil {
+			return policy.Config{}, errors.New("couldn't move the unreadable detection rules aside")
+		}
+	}
+	p, err := policy.Open(a.policyPath(), a.keys)
+	if err != nil {
+		return policy.Config{}, errPolicyUnreadable
+	}
+	if err := p.Save(policy.Default()); err != nil {
+		return policy.Config{}, errors.New("couldn't save the detection rules")
+	}
+	a.policy, a.policyOK = p, true
+	return p.Get(), nil
 }
 
 // ---- settings and clipboard -----------------------------------------------

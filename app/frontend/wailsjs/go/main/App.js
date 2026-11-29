@@ -30,6 +30,10 @@ export function Discard() {
   return window['go']['main']['App']['Discard']();
 }
 
+export function GetPolicy() {
+  return window['go']['main']['App']['GetPolicy']();
+}
+
 export function GetSettings() {
   return window['go']['main']['App']['GetSettings']();
 }
@@ -38,8 +42,16 @@ export function ListVault() {
   return window['go']['main']['App']['ListVault']();
 }
 
+export function Preview(arg1) {
+  return window['go']['main']['App']['Preview'](arg1);
+}
+
 export function ReadClipboard() {
   return window['go']['main']['App']['ReadClipboard']();
+}
+
+export function ResetPolicy() {
+  return window['go']['main']['App']['ResetPolicy']();
 }
 
 export function ResetVault() {
@@ -64,6 +76,10 @@ export function SetLanguage(arg1) {
 
 export function SetLimit(arg1) {
   return window['go']['main']['App']['SetLimit'](arg1);
+}
+
+export function SetPolicy(arg1) {
+  return window['go']['main']['App']['SetPolicy'](arg1);
 }
 
 export function SetSettings(arg1) {

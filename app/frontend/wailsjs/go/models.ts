@@ -264,6 +264,7 @@ export namespace main {
 	    version: string;
 	    devMode: boolean;
 	    language: string;
+	    policyError: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Status(source);
@@ -281,7 +282,73 @@ export namespace main {
 	        this.version = source["version"];
 	        this.devMode = source["devMode"];
 	        this.language = source["language"];
+	        this.policyError = source["policyError"];
 	    }
+	}
+
+}
+
+export namespace policy {
+	
+	export class Rule {
+	    name: string;
+	    kind: string;
+	    match: string;
+	    pattern: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Rule(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.kind = source["kind"];
+	        this.match = source["match"];
+	        this.pattern = source["pattern"];
+	    }
+	}
+	export class Config {
+	    kinds: Record<string, string>;
+	    heuristic: boolean;
+	    terms: string[];
+	    termsIgnoreCase: boolean;
+	    termsWholeWord: boolean;
+	    allow: string[];
+	    rules: Rule[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Config(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kinds = source["kinds"];
+	        this.heuristic = source["heuristic"];
+	        this.terms = source["terms"];
+	        this.termsIgnoreCase = source["termsIgnoreCase"];
+	        this.termsWholeWord = source["termsWholeWord"];
+	        this.allow = source["allow"];
+	        this.rules = this.convertValues(source["rules"], Rule);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }

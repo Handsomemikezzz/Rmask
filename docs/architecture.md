@@ -9,7 +9,8 @@
 | 模块 | 负责 | 不负责 |
 |---|---|---|
 | `core/detect` | 只返回 `Finding{Start, End, Kind, Confidence, …}`（[finding.go](../core/detect/finding.go)）；必须确定性、不保留或记录文本 | 改写文本、分配占位符 |
-| `core/engine` | 选择脱敏项、合并重叠、分配占位符、生成输出并自检（[`Analyze`](../core/engine/engine.go)、[`verify`](../core/engine/engine.go)）；还原与问题报告（[`Restore`](../core/engine/restore.go)）；不可逆日志清洗 `Redact` | 持久化；engine 无全局状态，映射经 `Mappings`/`Source` 接口取得 |
+| `core/engine` | 选择脱敏项、合并重叠、分配占位符、生成输出并自检（[`Analyze`](../core/engine/engine.go)、[`verify`](../core/engine/engine.go)）；应用 `Options.Policy`（按类别关闭/仅建议、总是脱敏的词与自定义规则、从不脱敏的值，[userpolicy.go](../core/engine/userpolicy.go)）；还原与问题报告（[`Restore`](../core/engine/restore.go)）；不可逆日志清洗 `Redact` | 持久化；engine 无全局状态，映射经 `Mappings`/`Source` 接口取得 |
+| `core/policy` | 检测策略的数据、校验（`Validate`）与加密存储（`Store`，`policy.bin`）；错误信息不含词或规则内容 | 应用策略（由 engine 完成）、密钥存放 |
 | `core/vault` | 映射库唯一权威：加密、原子写、保留策略、冲突拒绝（[vault.go](../core/vault/vault.go)） | 密钥存放（由 `KeyProvider` 提供） |
 | `app/app.go` | UI 可调用的全部方法；预览期占位符缓存 `pending`；“先落库再复制”的顺序；还原值只在 Go 侧保留；剪贴板定时清除 | 检测和替换逻辑 |
 | `app/keychain_darwin.go` / `devkey.go` | 正式版密钥存 Keychain（service `dev.rmask.vault`，account `vault-key-v1`）；`rmaskdev` 构建用进程内随机密钥 | — |
@@ -25,6 +26,7 @@
 | 最近一次还原结果 | `App.Restore` | 内存 `App.lastRestore` | 只供 `RevealRestored` 使用；`CopyRestored` 会按当前库重新还原，不读它 |
 | 库密钥 | `keychainKey.Key`（只在库文件不存在或重置时创建；条目允许任何程序读取，旧条目读取后由 `kcOpenAccess` 重写） | 登录钥匙串 | 库存在而密钥缺失 → `undecryptable`，不新建密钥（已实现，[`openVault`](../app/app.go)） |
 | 设置 | `App.saveSettings` | `settings.json` | 只有剪贴板清除秒数与语言 |
+| 检测策略 | `policy.Store.Save`（经 `App.SetPolicy` / `ResetPolicy`） | `policy.bin`（`RMP1` + nonce + AES-256-GCM，密钥由库密钥 HMAC 派生） | 唯一权威状态；不在 `settings.json`。校验失败或写失败时文件与内存都不变（已实现，`TestStoreSaveRefusesInvalidAndChangesNothing`、`TestStoreFailedWriteKeepsPolicy`） |
 
 ## 代表性调用路径
 
@@ -56,6 +58,12 @@
 [`App.openVault`](../app/app.go)：`vault.bin` 不存在才允许创建密钥。解密失败或密钥缺失 → `errorKind = "undecryptable"`，前端只提供“重试 / 新建”；Keychain 其他错误 → `"keychain"`。`ResetVault` 先 `vault.MoveAside`（改名为 `vault.bin.unreadable-<时间>`，不删除），再删 Keychain 条目并以新密钥打开。
 
 证据：`TestWrongKeyLeavesFileAlone`、`TestRestartRestores`、`TestFileHoldsNoPlaintext`。`ResetVault` 与 Keychain 交互无自动化测试。
+
+### 4. 检测策略的读取与失败（风险：词表丢失导致泄露、词表明文落盘）— 已实现
+
+[`App.openVault`](../app/app.go) 在映射库打开成功后用同一把密钥（`onceKey`，只读一次钥匙串）调 `policy.Open`。文件不存在 → 默认策略；存在但解密/解析/校验失败 → `policyOK=false`，`Status.policyError` 为固定英文文本，`Analyze` / `CopyMasked` / `Preview` 返回 `"detection rules could not be read"`，**不降级为默认策略脱敏**，也不覆盖文件。`ResetPolicy` 把坏文件改名保留后以默认策略重新开始；`ResetVault`（换新密钥）同时改名旧 `policy.bin`。`Preview` 用同一份策略与 vault 已知值分析，但不写 `pending`、不写 vault。
+
+证据：`TestUnreadablePolicyFailsClosed`、`TestPreviewHasNoSideEffects`、`TestSettingsFileHoldsNoRules`（app）；`TestCorruptFileFailsClosedAndIsLeftAlone`、`TestWrongKeyFailsAndLeavesFile`（policy）；`ResetVault` 与钥匙串交互无自动化测试。
 
 ## 跨边界同步点
 

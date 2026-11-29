@@ -61,6 +61,18 @@ export type Status = {
   version: string
   devMode: boolean
   language: 'en' | 'zh'
+  policyError: string // not empty when the detection rules can't be read; masking then fails closed
+}
+export type Action = 'mask' | 'suggest' | 'off'
+export type CustomRule = { name: string; kind: string; match: 'prefix' | 'regex'; pattern: string }
+export type Policy = {
+  kinds: Record<string, Action> // a kind not listed is masked
+  heuristic: boolean
+  terms: string[]
+  termsIgnoreCase: boolean
+  termsWholeWord: boolean
+  allow: string[]
+  rules: CustomRule[]
 }
 export type Settings = { clipboardClearSeconds: number; language: '' | 'en' | 'zh' }
 
@@ -81,6 +93,10 @@ type Go = {
   GetSettings(): Promise<Settings>
   SetSettings(s: Settings): Promise<Settings>
   SetLanguage(lang: string): Promise<string>
+  GetPolicy(): Promise<Policy>
+  SetPolicy(p: Policy): Promise<Policy> // the backend normalises it; on error nothing changed
+  ResetPolicy(): Promise<Policy>
+  Preview(text: string): Promise<Analysis> // like Analyze, with no side effects
   ReadClipboard(): Promise<string>
   CopyText(s: string): Promise<void>
 }

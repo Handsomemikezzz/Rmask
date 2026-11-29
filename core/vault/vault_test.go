@@ -104,6 +104,9 @@ func TestRetentionSparesLatestBatch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "vault.bin")
 	v := open(t, path)
 	clock(v)
+	if _, err := v.SetLimit(30); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := v.Commit(entries(25, "a"), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +114,7 @@ func TestRetentionSparesLatestBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Len() != DefaultLimit || len(res.Evicted) != 5 {
+	if v.Len() != 30 || len(res.Evicted) != 5 {
 		t.Fatalf("len %d evicted %d", v.Len(), len(res.Evicted))
 	}
 	// one mask larger than the limit is kept whole
@@ -139,6 +142,9 @@ func TestRetentionSparesLatestBatch(t *testing.T) {
 func TestReuseRefreshes(t *testing.T) {
 	v := open(t, filepath.Join(t.TempDir(), "vault.bin"))
 	clock(v)
+	if _, err := v.SetLimit(30); err != nil {
+		t.Fatal(err)
+	}
 	v.Commit(entries(30, "a"), nil)
 	// the oldest is used again by a later mask, so it is not the one evicted
 	oldest := entries(30, "a")[0].Placeholder

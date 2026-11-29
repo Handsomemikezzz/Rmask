@@ -24,7 +24,8 @@ export const Logo = ({ size = 26 }: { size?: number }) => (
 export const IconMask = (p: P) => <S {...p}><path d="M8 1.75 2.75 3.75v4c0 3.2 2.2 5.6 5.25 6.5 3.05-.9 5.25-3.3 5.25-6.5v-4L8 1.75Z" /><path d="M5.5 7.75h5" /></S>
 export const IconRestore = (p: P) => <S {...p}><path d="M3 6.5h7a3.25 3.25 0 0 1 0 6.5H7" /><path d="M5.5 4 3 6.5 5.5 9" /></S>
 export const IconVault = (p: P) => <S {...p}><rect x="2.5" y="2.75" width="11" height="10.5" rx="2" /><circle cx="8" cy="8" r="2.25" /><path d="M8 5.75V4.5M8 11.5v-1.25M5.75 8H4.5M11.5 8h-1.25" /></S>
-export const IconSettings = (p: P) => <S {...p}><circle cx="8" cy="8" r="2" /><path d="M8 1.75v1.5M8 12.75v1.5M14.25 8h-1.5M3.25 8h-1.5M12.4 3.6l-1.06 1.06M4.66 11.34 3.6 12.4M12.4 12.4l-1.06-1.06M4.66 4.66 3.6 3.6" /></S>
+// Gear: 8 teeth on a 16px grid (outer r 6.7, root r 5), hand-generated; hub hole in the middle.
+export const IconSettings = (p: P) => <S {...p}><path d="M6.88 3.13L6.95 1.38L9.05 1.38L9.12 3.13A5 5 0 0 1 10.65 3.76L11.94 2.58L13.42 4.06L12.24 5.35A5 5 0 0 1 12.87 6.88L14.62 6.95L14.62 9.05L12.87 9.12A5 5 0 0 1 12.24 10.65L13.42 11.94L11.94 13.42L10.65 12.24A5 5 0 0 1 9.12 12.87L9.05 14.62L6.95 14.62L6.88 12.87A5 5 0 0 1 5.35 12.24L4.06 13.42L2.58 11.94L3.76 10.65A5 5 0 0 1 3.13 9.12L1.38 9.05L1.38 6.95L3.13 6.88A5 5 0 0 1 3.76 5.35L2.58 4.06L4.06 2.58L5.35 3.76A5 5 0 0 1 6.88 3.13Z" /><circle cx="8" cy="8" r="2" /></S>
 export const IconCopy = (p: P) => <S {...p}><rect x="5.25" y="5.25" width="8.5" height="8.5" rx="2" /><path d="M10.75 5.25V4a1.75 1.75 0 0 0-1.75-1.75H4A1.75 1.75 0 0 0 2.25 4v5c0 .97.78 1.75 1.75 1.75h1.25" /></S>
 export const IconCheck = (p: P) => <S {...p}><path d="m3.25 8.25 3 3 6.5-6.5" /></S>
 export const IconClipboard = (p: P) => <S {...p}><rect x="3.25" y="2.75" width="9.5" height="11.5" rx="2" /><path d="M6 2.75h4v1.5H6z" /><path d="M5.75 7.5h4.5M5.75 10h3" /></S>

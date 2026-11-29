@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, isApp, onEvent, Status } from './api'
 import { I18nProvider, useI18n } from './i18n'
-import { IconAlert, IconArrowLeft } from './icons'
+import { IconAlert, IconArrowLeft, IconSettings, IconVault } from './icons'
 import { MaskState, MaskView } from './MaskView'
 import { RestoreView } from './RestoreView'
 import { SettingsView } from './SettingsView'
@@ -111,7 +111,20 @@ function Shell() {
 
   return (
     <div className={cls}>
-      <div className="titlebar">{status.devMode && <span className="dev-flag">DEV</span>}</div>
+      <div className="titlebar">
+        {status.ready && (['vault', 'settings'] as const).map((p) => {
+          const name = t.shell.titles[p][0]
+          const tip = `${name} ${p === 'vault' ? '⌘3' : '⌘,'}`
+          const Icon = p === 'vault' ? IconVault : IconSettings
+          return (
+            <button key={p} type="button" className={'tb-btn' + (page === p ? ' on' : '')} aria-label={name} aria-pressed={page === p}
+              data-tip={tip} onClick={() => setPage(page === p ? null : p)}>
+              <Icon size={16} />
+            </button>
+          )
+        })}
+        {status.devMode && <span className="dev-flag">DEV</span>}
+      </div>
 
       {!status.ready ? <VaultProblem status={status} setStatus={setStatus} /> : <>
         <div className="stage" style={page ? { display: 'none' } : undefined}>
@@ -131,7 +144,7 @@ function Shell() {
               <button className="btn sm ghost" onClick={() => setPage(null)}><IconArrowLeft size={13} /> {t.shell.back}</button>
               <h1>{t.shell.titles[page][0]}</h1>
             </header>
-            {page === 'vault' ? <VaultView status={status} changed={refresh} /> : <SettingsView status={status} changed={refresh} />}
+            {page === 'vault' ? <VaultView status={status} changed={refresh} /> : <SettingsView status={status} changed={refresh} onOpenVault={() => setPage('vault')} />}
           </div>
         )}
       </>}

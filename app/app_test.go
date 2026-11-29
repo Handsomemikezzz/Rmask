@@ -2,22 +2,31 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"rmask/core/engine"
+	"rmask/core/policy"
 	"rmask/core/vault"
 )
 
 func testApp(t *testing.T) *App {
 	t.Helper()
-	v, err := vault.Open(filepath.Join(t.TempDir(), "vault.bin"), vault.StaticKey(bytes.Repeat([]byte{1}, 32)))
+	dir := t.TempDir()
+	key := vault.StaticKey(bytes.Repeat([]byte{1}, 32))
+	v, err := vault.Open(filepath.Join(dir, "vault.bin"), key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := NewApp()
-	a.vault = v
+	a.dataDir = dir
+	a.vault, a.keys = v, key
+	a.openPolicy()
+	if a.policy == nil {
+		t.Fatal("the test app has no policy")
+	}
 	return a
 }
 
@@ -88,6 +97,150 @@ func TestLanguageSetting(t *testing.T) {
 	for _, l := range []string{langEN, langZH} {
 		if m := b.buildMenu(l); len(m.Items) != 5 {
 			t.Fatalf("%s menu has %d top-level items", l, len(m.Items))
+		}
+	}
+}
+
+// Preview is a read-only analysis: no pending placeholder, no vault write, and
+// the same placeholders a later analysis keeps.
+func TestPreviewHasNoSideEffects(t *testing.T) {
+	a := testApp(t)
+	text := "DB_PASSWORD=Sup3rS3cret!\nsee Falcon"
+	cfg := policy.Default()
+	cfg.Terms = []string{"Falcon"}
+	if _, err := a.SetPolicy(cfg); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(a.vaultPath())
+	res, err := a.Preview(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Output, "Sup3rS3cret!") || strings.Contains(res.Output, "Falcon") {
+		t.Fatalf("preview left values in the output: %q", res.Output)
+	}
+	if len(a.pending) != 0 {
+		t.Fatalf("preview remembered %d placeholders", len(a.pending))
+	}
+	after, _ := os.ReadFile(a.vaultPath())
+	if a.vault.Len() != 0 || !bytes.Equal(before, after) {
+		t.Fatal("preview wrote to the vault")
+	}
+	// an analysis does remember them, and a preview then shows the same ones
+	first, err := a.analyze(text, nil, nil)
+	if err != nil || len(a.pending) == 0 {
+		t.Fatalf("analyze: %v, pending %d", err, len(a.pending))
+	}
+	again, err := a.Preview(text)
+	if err != nil || again.Output != first.Output {
+		t.Fatalf("preview differs from analyze: %v\n%s\n%s", err, again.Output, first.Output)
+	}
+}
+
+func TestPolicyAppliesToAnalyze(t *testing.T) {
+	a := testApp(t)
+	text := "mail alice.wong@example.com about Falcon"
+	if r, _ := a.Analyze(text, nil, nil); !strings.Contains(r.Output, "RMASK_EMAIL_") || !strings.Contains(r.Output, "Falcon") {
+		t.Fatalf("defaults: %q", r.Output)
+	}
+	cfg := policy.Default()
+	cfg.Kinds["EMAIL"] = policy.Off
+	cfg.Terms = []string{" Falcon ", "Falcon", ""}
+	got, err := a.SetPolicy(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Terms) != 1 || got.Terms[0] != "Falcon" {
+		t.Fatalf("SetPolicy did not normalize: %+v", got.Terms)
+	}
+	r, err := a.Analyze(text, nil, nil)
+	if err != nil || !strings.Contains(r.Output, "alice.wong@example.com") || strings.Contains(r.Output, "Falcon") {
+		t.Fatalf("policy not applied: %v %q", err, r.Output)
+	}
+	if g, err := a.GetPolicy(); err != nil || g.Kinds["EMAIL"] != policy.Off {
+		t.Fatalf("GetPolicy: %v %+v", err, g)
+	}
+}
+
+func TestSetPolicyRefusesInvalidAndChangesNothing(t *testing.T) {
+	a := testApp(t)
+	bad := policy.Default()
+	bad.Kinds["PASSWORD"] = policy.Off
+	if _, err := a.SetPolicy(bad); err == nil || err.Error() != "credential kinds cannot be turned off" {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(a.policyPath()); !os.IsNotExist(err) {
+		t.Fatal("an invalid policy reached the disk")
+	}
+	if g, _ := a.GetPolicy(); g.Kinds["PASSWORD"] != policy.Mask {
+		t.Fatal("an invalid policy reached memory")
+	}
+}
+
+// An unreadable policy file stops masking, is not overwritten, and is moved
+// aside only by ResetPolicy.
+func TestUnreadablePolicyFailsClosed(t *testing.T) {
+	a := testApp(t)
+	if err := os.WriteFile(a.policyPath(), []byte("damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.openPolicy()
+	a.mu.Unlock()
+	if st := a.Status(); st.PolicyError != "detection rules could not be read" || !st.Ready {
+		t.Fatalf("status: %+v", st)
+	}
+	const want = "detection rules could not be read"
+	text := "DB_PASSWORD=Sup3rS3cret!"
+	if _, err := a.Analyze(text, nil, nil); err == nil || err.Error() != want {
+		t.Fatalf("Analyze: %v", err)
+	}
+	if _, err := a.CopyMasked(text, nil, nil); err == nil || err.Error() != want {
+		t.Fatalf("CopyMasked: %v", err)
+	}
+	if _, err := a.Preview(text); err == nil || err.Error() != want {
+		t.Fatalf("Preview: %v", err)
+	}
+	if _, err := a.GetPolicy(); err == nil {
+		t.Fatal("GetPolicy worked on an unreadable file")
+	}
+	if _, err := a.SetPolicy(policy.Default()); err == nil {
+		t.Fatal("SetPolicy overwrote an unreadable file")
+	}
+	if b, _ := os.ReadFile(a.policyPath()); string(b) != "damaged" {
+		t.Fatal("the unreadable file was changed")
+	}
+	cfg, err := a.ResetPolicy()
+	if err != nil || len(cfg.Terms) != 0 || a.Status().PolicyError != "" {
+		t.Fatalf("ResetPolicy: %v %+v", err, a.Status())
+	}
+	if _, err := a.Analyze(text, nil, nil); err != nil {
+		t.Fatalf("after reset: %v", err)
+	}
+	ents, _ := filepath.Glob(a.policyPath() + ".unreadable-*")
+	if len(ents) != 1 {
+		t.Fatalf("the old file was not kept: %v", ents)
+	}
+	if b, _ := os.ReadFile(ents[0]); string(b) != "damaged" {
+		t.Fatal("the kept file differs")
+	}
+}
+
+// Detection rules are not in settings.json.
+func TestSettingsFileHoldsNoRules(t *testing.T) {
+	a := testApp(t)
+	cfg := policy.Default()
+	cfg.Terms = []string{"CustomerSecretName"}
+	if _, err := a.SetPolicy(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SetSettings(Settings{ClipboardClearSeconds: 30}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"settings.json", "policy.bin"} {
+		b, err := os.ReadFile(filepath.Join(a.dataDir, name))
+		if err != nil || bytes.Contains(b, []byte("CustomerSecretName")) {
+			t.Fatalf("%s: %v", name, err)
 		}
 	}
 }
