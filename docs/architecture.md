@@ -23,7 +23,7 @@
 | 占位符 ↔ 原值映射 | `vault.Commit` / `Delete` / `Clear` / `SetLimit` | `vault.bin`（`RMV1` + nonce + AES-256-GCM） | 每次写入前快照，`save` 失败回滚内存（已实现，`TestFailedWriteChangesNothing`） |
 | 预览期占位符 | `App.analyze` | 内存 `App.pending` | 复制成功后移除已落库项；>2000 条整体清空；`Discard`/`ResetVault`/`ClearVault` 清空 |
 | 最近一次还原结果 | `App.Restore` | 内存 `App.lastRestore` | 只供 `RevealRestored` 使用；`CopyRestored` 会按当前库重新还原，不读它 |
-| 库密钥 | `keychainKey.Key`（只在库文件不存在或重置时创建） | 登录钥匙串 | 库存在而密钥缺失 → `undecryptable`，不新建密钥（已实现，[`openVault`](../app/app.go)） |
+| 库密钥 | `keychainKey.Key`（只在库文件不存在或重置时创建；条目允许任何程序读取，旧条目读取后由 `kcOpenAccess` 重写） | 登录钥匙串 | 库存在而密钥缺失 → `undecryptable`，不新建密钥（已实现，[`openVault`](../app/app.go)） |
 | 设置 | `App.saveSettings` | `settings.json` | 只有剪贴板清除秒数与语言 |
 
 ## 代表性调用路径

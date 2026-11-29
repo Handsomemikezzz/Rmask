@@ -45,7 +45,8 @@
 - MUST：每次写入走 `writeAtomic`（同目录临时文件、0600、fsync、rename）；写失败时内存状态回滚（`TestFailedWriteChangesNothing`）。
 - MUST：最近一次复制所涉及的映射不被淘汰（`TestRetentionSparesLatestBatch`）；被淘汰的数量要能返回给界面。
 - MUST：密钥只经 Security.framework 读写，不经 `security` 命令行（避免出现在进程参数中）；Keychain service/account 名是契约，改名等于丢失现有库。
-- 验收：`make test`；涉及 Keychain 的改动无法在测试中覆盖，需用打包版手工验证：重启后可还原，错误密钥时提示而不覆盖。
+- MUST：密钥条目允许任何程序读取（ad-hoc 签名每次构建都会变，只信任创建者会让每次更新都要求登录密码）。改条目访问控制只能删除后以同一密钥重新写入（原地修改必弹密码框）；写入失败要按原访问方式写回，不得让密钥离开钥匙串。
+- 验收：`make test`（`keychain_darwin_test.go` 在临时钥匙串文件中、用测试专用 service 名验证旧条目迁移与新条目访问控制）；弹窗与真实登录钥匙串无法在测试中覆盖，需用打包版手工验证：升级后可还原，重新构建后不再弹窗，错误密钥时提示而不覆盖。
 
 ## Go ↔ 前端契约
 
