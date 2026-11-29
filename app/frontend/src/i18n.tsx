@@ -25,7 +25,7 @@ const en = {
     none: '—',
     keyStorage: (s: string) => s,
   },
-  kinds: { PASSWORD: 'PASSWORD', API_KEY: 'API KEY', TOKEN: 'TOKEN', SECRET: 'SECRET', PRIVATE_KEY: 'PRIVATE KEY' } as Record<string, string>,
+  kinds: { PASSWORD: 'PASSWORD', API_KEY: 'API KEY', TOKEN: 'TOKEN', SECRET: 'SECRET', PRIVATE_KEY: 'PRIVATE KEY', PHONE: 'PHONE', EMAIL: 'EMAIL', ID_NUMBER: 'ID NUMBER', BANK_CARD: 'BANK CARD' } as Record<string, string>,
   ago: { now: 'just now', min: (n: number) => `${n} min ago`, hour: (n: number) => `${n} h ago`, locale: 'en-US' },
 
   shell: {
@@ -154,10 +154,11 @@ const en = {
       ['Credential formats', 'OpenAI/Anthropic/DeepSeek sk- keys, GitHub, GitLab, Slack, Stripe, Google, AWS, Alibaba, Tencent, Hugging Face, JWTs, PEM private keys and more.'],
       ['Values named as secrets', 'password, token, secret, api_key… in .env, YAML, JSON, TOML, XML, code, CLI flags, HTTP headers and connection strings.'],
       ['Passwords in URLs', <>{code('scheme://user:password@host')}; and 密码、令牌、密钥 written in prose.</>],
+      ['Personal information', 'phone numbers (Chinese mobile, +country, US), e-mail addresses, Chinese ID numbers, US SSNs, passports and bank card numbers; recognised by their shape (check digits, card prefixes) or by a field named mobile, idCard, 手机号, 银行卡号…'],
       ['Repeats', 'a value masked once is masked everywhere else in the text, and in later texts.'],
       ['Suggestions', 'random-looking strings no rule names are offered, not masked by default.'],
     ] as [string, N][],
-    limits: "Rules can't recognise every secret: a short password with no name around it, business data, personal information or internal hostnames are not detected. Review the result before you share it, and mask anything else by hand (⌘M).",
+    limits: "Rules can't recognise every secret: a short password with no name around it, names and addresses, other business data or internal hostnames are not detected. Review the result before you share it, and mask anything else by hand (⌘M).",
     devBuild: ' · development build',
     footer: 'Protect your secrets before sharing with AI.',
   },
@@ -179,7 +180,7 @@ const zh: Messages = {
     none: '—',
     keyStorage: (s) => ({ 'macOS Keychain': 'macOS 钥匙串', 'memory (development build)': '内存（开发版）' } as Record<string, string>)[s] ?? s,
   },
-  kinds: { PASSWORD: '密码', API_KEY: 'API 密钥', TOKEN: '令牌', SECRET: '机密', PRIVATE_KEY: '私钥' },
+  kinds: { PASSWORD: '密码', API_KEY: 'API 密钥', TOKEN: '令牌', SECRET: '机密', PRIVATE_KEY: '私钥', PHONE: '电话', EMAIL: '邮箱', ID_NUMBER: '证件号', BANK_CARD: '银行卡' },
   ago: { now: '刚刚', min: (n) => `${n} 分钟前`, hour: (n) => `${n} 小时前`, locale: 'zh-CN' },
 
   shell: {
@@ -308,10 +309,11 @@ const zh: Messages = {
       ['凭据格式', 'OpenAI/Anthropic/DeepSeek 的 sk- 密钥、GitHub、GitLab、Slack、Stripe、Google、AWS、阿里云、腾讯云、Hugging Face、JWT、PEM 私钥等。'],
       ['以敏感名称命名的值', '.env、YAML、JSON、TOML、XML、代码、命令行参数、HTTP 头和连接串中的 password、token、secret、api_key 等。'],
       ['URL 中的密码', <>{code('scheme://user:password@host')}，以及正文中写明的密码、令牌、密钥。</>],
+      ['个人信息', '手机号与电话（中国手机号、+国家码、美国号码）、邮箱、身份证号、美国 SSN、护照号、银行卡号；按格式（校验位、卡号前缀）识别，或按 mobile、idCard、手机号、银行卡号等字段名识别。'],
       ['重复出现', '一个值被脱敏后，文本中其他出现处以及之后的文本里都会一并脱敏。'],
       ['建议', '看起来像随机串、但没有规则命中的值只作为建议，默认不脱敏。'],
     ],
-    limits: '规则无法识别所有敏感信息：周围没有字段名的短密码、业务数据、个人信息、内网主机名等都不会被检测。分享前请检查结果，其余内容可按 ⌘M 手动脱敏。',
+    limits: '规则无法识别所有敏感信息：周围没有字段名的短密码、姓名和地址、其他业务数据、内网主机名等都不会被检测。分享前请检查结果，其余内容可按 ⌘M 手动脱敏。',
     devBuild: ' · 开发版',
     footer: '分享给 AI 之前，先保护好你的密钥。',
   },

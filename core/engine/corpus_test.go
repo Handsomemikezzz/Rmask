@@ -131,6 +131,49 @@ spring.datasource.password=Pr0p-pass
 	{name: "vendor-tokens", text: "slack: " + tSlack + "\nmysql -uroot -pMyDbPass42 app\nsshpass -p 'SshP4ss!' ssh deploy@host",
 		mask: []string{tSlack, "MyDbPass42", "SshP4ss!"}, keep: []string{"mysql -uroot -p", "ssh deploy@host"}},
 
+	{name: "pii-python", text: `# 附带个人敏感信息
+info = {
+    "mobile": "13800138000",
+    "idcard": "310101199001011234",
+    "bank_card": "6222021202012345678",
+}
+SSH_KEY = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDfakecontent user@test"
+DATABASE_URL = "postgresql://user:Pa55@Pass99@127.0.0.1:5432/testdb"
+`,
+		mask: []string{"13800138000", "310101199001011234", "6222021202012345678", "Pass99"},
+		keep: []string{`"mobile": "`, `"idcard": "`, `"bank_card": "`, "user@test", "postgresql://user:", "@127.0.0.1:5432/testdb"}},
+
+	{name: "pii-english", text: `Customer: John Doe <john.doe@acme-mail.io>
+Phone: +1 (415) 555-0132, alt 415.555.0199
+SSN: 123-45-6789
+Card on file: 4111 1111 1111 1111 (exp 12/27)
+passport_no=X12345678
+user.phoneNumber = "020 7946 0958"
+iban: GB82WEST12345698765432
+`,
+		mask: []string{"john.doe@acme-mail.io", "(415) 555-0132", "415.555.0199", "123-45-6789", "4111 1111 1111 1111", "X12345678", "020 7946 0958", "GB82WEST12345698765432"},
+		keep: []string{"Customer: John Doe <", "(exp 12/27)", "passport_no=", "iban: "}},
+
+	{name: "pii-chinese", text: `客户张三，手机 +86 139-1234-5678，联系电话：021-62345678
+身份证号：11010519491231002X，邮箱 zhangsan@qq.com
+银行卡号是 6228480402564890018。证件号码为 E12345678。
+`,
+		mask: []string{"139-1234-5678", "021-62345678", "11010519491231002X", "zhangsan@qq.com", "6228480402564890018", "E12345678"},
+		keep: []string{"客户张三", "联系电话：", "身份证号：", "银行卡号是 ", "证件号码为 "}},
+
+	{name: "not-pii", text: `created_at=1732867200000 snowflake=1866342178412347392 order_no=20241129000123
+listen 192.168.100.12:8080, released 2024-11-29, build 2019-2024
+git clone git@github.com:org/repo.git && ssh deploy@build-01
+npm i react@18.3.1 @types/node
+user_id: 10086
+price: 13800138000.50
+id: 3f2b6c1e-8a4d-4f7e-9b1a-2c3d4e5f6a7b
+card_title: "Weekly report"
+tel_prefix: +86
+`,
+		keep: []string{"1732867200000", "1866342178412347392", "20241129000123", "192.168.100.12:8080", "2024-11-29", "2019-2024",
+			"git@github.com:org/repo.git", "deploy@build-01", "react@18.3.1", "user_id: 10086", "13800138000.50", "Weekly report", "+86"}},
+
 	{name: "not-secrets", text: `sha256: 80efc1803eda7c095a79741d2008c07e2e0a57b01bac8825fbeb448fd097998c
 commit b855cfee9a1c3d4e5f60718293a4b5c6d7e8f901
 session 3f2b6c1e-8a4d-4f7e-9b1a-2c3d4e5f6a7b

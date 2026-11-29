@@ -161,11 +161,13 @@ input, textarea, select { font: inherit; color: inherit; }
 .kind.TOKEN { background: rgba(56, 189, 248, 0.15); color: #0284c7; }
 .kind.SECRET { background: rgba(245, 158, 11, 0.16); color: #b45309; }
 .kind.PRIVATE_KEY { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
+.kind.PHONE, .kind.EMAIL, .kind.ID_NUMBER, .kind.BANK_CARD { background: rgba(20, 184, 166, 0.15); color: #0f766e; }
 @media (prefers-color-scheme: dark) {
   .kind.PASSWORD { color: #f9a8d4; }
   .kind.TOKEN { color: #7dd3fc; }
   .kind.SECRET { color: #fcd34d; }
   .kind.PRIVATE_KEY { color: #fca5a5; }
+  .kind.PHONE, .kind.EMAIL, .kind.ID_NUMBER, .kind.BANK_CARD { color: #5eead4; }
 }
 
 /* Buttons */

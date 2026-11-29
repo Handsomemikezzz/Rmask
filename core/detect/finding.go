@@ -1,4 +1,4 @@
-// Package detect finds credentials in text. It only *identifies* spans; it
+// Package detect finds credentials and personal information in text. It only *identifies* spans; it
 // never rewrites text. Masking and restoring are deterministic and live in
 // package engine, so any future detector (a heuristic, a decision model, a
 // local model) plugs in by returning Findings and can never touch the output
@@ -15,6 +15,12 @@ const (
 	KindToken      = "TOKEN"
 	KindSecret     = "SECRET"
 	KindPrivateKey = "PRIVATE_KEY"
+
+	// personal information (pii.go)
+	KindPhone    = "PHONE"
+	KindEmail    = "EMAIL"
+	KindIDNumber = "ID_NUMBER"
+	KindBankCard = "BANK_CARD"
 )
 
 // Confidence says how sure a detector is. The engine masks High and Medium

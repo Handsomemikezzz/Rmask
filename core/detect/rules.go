@@ -79,9 +79,10 @@ var formatRules = []formatRule{
 	// a bearer credential wherever it is written: curl -H "Authorization: Bearer …"
 	{id: "bearer", kind: KindToken, markers: []string{"earer", "EARER"},
 		re: regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/-]{16,}=*)`), ok: notAVariable},
-	// the password of scheme://user:password@host (Redis has no user)
+	// the password of scheme://user:password@host (Redis has no user); an
+	// unencoded @ in the password is kept in it: the host follows the last @
 	{id: "url-password", kind: KindPassword, markers: []string{"://"}, ok: notAVariable, at: hiddenInURL,
-		re: regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s:@/?#"'<>]*:([^\s@/?#"'<>]+)@`)},
+		re: regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s:@/?#"'<>]*:([^\s/?#"'<>]+)@`)},
 	// curl -u user:password, sshpass -p password, mysql -ppassword
 	{id: "cli-password", kind: KindPassword, markers: []string{"-u", "-p"}, ok: notAVariable,
 		re: regexp.MustCompile(`(?:\bcurl\b[^\n]*?\s(?:-u|--user)[ \t]+["']?[^\s:"']+:([^\s"']+)|\bsshpass[ \t]+-p[ \t]*["']?([^\s"']+)|\bmysql(?:dump|admin)?\b[^\n]*?\s-p["']?([^\s"'-][^\s"']*))`)},
@@ -101,6 +102,7 @@ func (Rules) Detect(s string) ([]Finding, error) {
 	}
 	out = append(out, fieldFindings(s)...)
 	out = append(out, cjkFindings(s)...)
+	out = append(out, piiFindings(s)...)
 	return out, nil
 }
 
