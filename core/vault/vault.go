@@ -490,7 +490,21 @@ func writeAtomic(path string, data []byte) error {
 // MoveAside renames an undecryptable vault file so a new one can start,
 // keeping the old one in case the key comes back. It returns the new name.
 func MoveAside(path string) (string, error) {
-	to := fmt.Sprintf("%s.unreadable-%s", path, time.Now().Format("20060102-150405"))
+	base := fmt.Sprintf("%s.unreadable-%s", path, time.Now().Format("20060102-150405"))
+	// The timestamp is only second-resolution and rename replaces an existing
+	// target, so pick a name that is free instead of overwriting an earlier
+	// preserved file.
+	to := base
+	for n := 2; ; n++ {
+		_, err := os.Lstat(to)
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		to = fmt.Sprintf("%s-%d", base, n)
+	}
 	return to, os.Rename(path, to)
 }
 

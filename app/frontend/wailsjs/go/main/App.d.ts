@@ -17,11 +17,15 @@ export function CopyText(arg1:string):Promise<void>;
 
 export function DeleteMappings(arg1:Array<string>):Promise<number>;
 
+export function DeleteUnreadable():Promise<number>;
+
 export function Discard():Promise<void>;
 
 export function GetPolicy():Promise<policy.Config>;
 
 export function GetSettings():Promise<main.Settings>;
+
+export function ListUnreadable():Promise<Array<main.UnreadableFile>>;
 
 export function ListVault():Promise<Array<vault.Summary>>;
 

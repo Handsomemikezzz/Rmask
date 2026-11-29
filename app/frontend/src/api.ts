@@ -74,6 +74,7 @@ export type Policy = {
   allow: string[]
   rules: CustomRule[]
 }
+export type UnreadableFile = { name: string; size: number; modTime: string } // an old file set aside; name only, never a path
 export type Settings = { clipboardClearSeconds: number; language: '' | 'en' | 'zh' }
 
 type Go = {
@@ -90,6 +91,8 @@ type Go = {
   DeleteMappings(placeholders: string[]): Promise<number>
   ClearVault(): Promise<void>
   SetLimit(n: number): Promise<Summary[] | null>
+  ListUnreadable(): Promise<UnreadableFile[] | null>
+  DeleteUnreadable(): Promise<number> // deletes exactly what ListUnreadable shows; takes no names
   GetSettings(): Promise<Settings>
   SetSettings(s: Settings): Promise<Settings>
   SetLanguage(lang: string): Promise<string>

@@ -244,3 +244,66 @@ func TestSettingsFileHoldsNoRules(t *testing.T) {
 		}
 	}
 }
+
+// Only the set-aside vault and rules files are listed and deleted; the live
+// files, other files and directories (even with a matching name) are not.
+func TestUnreadableFilesListAndDelete(t *testing.T) {
+	a := testApp(t)
+	put := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(a.dataDir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("vault.bin", "live vault")
+	put("policy.bin", "live rules")
+	put("vault.bin.unreadable-x", "1234")
+	put("policy.bin.unreadable-y", "123456")
+	put("vault.bin.unreadable-z-2", "12")
+	put("other.txt", "keep")
+	if err := os.Mkdir(filepath.Join(a.dataDir, "vault.bin.unreadable-dir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(a.dataDir, "other.txt"), filepath.Join(a.dataDir, "vault.bin.unreadable-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := a.ListUnreadable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := map[string]int64{}
+	for _, f := range got {
+		size[f.Name] = f.Size
+	}
+	want := map[string]int64{"vault.bin.unreadable-x": 4, "policy.bin.unreadable-y": 6, "vault.bin.unreadable-z-2": 2}
+	if len(got) != 3 || len(size) != 3 {
+		t.Fatalf("listed %+v", got)
+	}
+	for n, s := range want {
+		if size[n] != s {
+			t.Fatalf("%s: size %d, want %d (%+v)", n, size[n], s, got)
+		}
+	}
+
+	n, err := a.DeleteUnreadable()
+	if err != nil || n != 3 {
+		t.Fatalf("DeleteUnreadable() = %d, %v", n, err)
+	}
+	for _, name := range []string{"vault.bin", "policy.bin", "other.txt", "vault.bin.unreadable-dir", "vault.bin.unreadable-link"} {
+		if _, err := os.Lstat(filepath.Join(a.dataDir, name)); err != nil {
+			t.Fatalf("%s is gone: %v", name, err)
+		}
+	}
+	for name := range want {
+		if _, err := os.Lstat(filepath.Join(a.dataDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s is still there", name)
+		}
+	}
+	if got, _ := a.ListUnreadable(); len(got) != 0 {
+		t.Fatalf("still listed: %+v", got)
+	}
+	if n, err := a.DeleteUnreadable(); err != nil || n != 0 {
+		t.Fatalf("second delete = %d, %v", n, err)
+	}
+}

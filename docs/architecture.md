@@ -13,7 +13,7 @@
 | `core/policy` | 检测策略的数据、校验（`Validate`）与加密存储（`Store`，`policy.bin`）；错误信息不含词或规则内容 | 应用策略（由 engine 完成）、密钥存放 |
 | `core/vault` | 映射库唯一权威：加密、原子写、保留策略、冲突拒绝（[vault.go](../core/vault/vault.go)） | 密钥存放（由 `KeyProvider` 提供） |
 | `app/app.go` | UI 可调用的全部方法；预览期占位符缓存 `pending`；“先落库再复制”的顺序；还原值只在 Go 侧保留；剪贴板定时清除 | 检测和替换逻辑 |
-| `app/keychain_darwin.go` / `devkey.go` | 正式版密钥存 Keychain（service `dev.rmask.vault`，account `vault-key-v1`）；`rmaskdev` 构建用进程内随机密钥 | — |
+| `app/keychain_darwin.go` / `devkey.go` | 正式版密钥存 Keychain（service `dev.rmask.vault`，account `vault-key-v1`）；`rmaskdev` 构建把随机密钥存在 `Rmask-dev/dev.key` | — |
 | `app/clipboard_darwin.go` | NSPasteboard 读写；还原结果带 Concealed/Transient 标记；按 `changeCount` 条件清除 | — |
 | `app/frontend` | 展示与交互；通过 [api.ts](../app/frontend/src/api.ts) 调 `window.go.main.App` | 不持有任何映射或还原值的权威副本 |
 

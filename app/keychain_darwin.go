@@ -337,9 +337,9 @@ func useTestKeychain(path, password string) (func(), error) {
 
 const devMode = false
 
-func newKeyProvider(create bool) keyProvider { return keychainKey{create: create} }
+func newKeyProvider(_ string, create bool) keyProvider { return keychainKey{create: create} }
 
-func resetKey() error { return kcDelete() }
+func resetKey(string) error { return kcDelete() }
 
 func isKeyMissing(err error) bool { return errors.Is(err, errKeyMissing) }
 

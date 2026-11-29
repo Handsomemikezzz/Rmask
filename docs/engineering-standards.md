@@ -14,7 +14,7 @@
 | MUST | 还原值留在 Go 侧，只在用户显示或复制时交给界面；复制还原结果时带 Concealed 标记并按设置清除。 | [`App.Restore`](../app/app.go)、[clipboard_darwin.go](../app/clipboard_darwin.go)；无自动化测试，需手工验证 |
 | MUST | App 不发起网络请求、不加载远程资源；构建产物保留 [vite.config.ts](../app/frontend/vite.config.ts) 注入的 CSP。新增依赖不得引入遥测或远程调用。 | 构建产物 `index.html` 中的 CSP；README「已验证」的 socket 检查（手工） |
 | MUST | 库文件存在而无法解密时不覆盖、不新建密钥；“新建”只把旧文件改名保留。 | `TestWrongKeyLeavesFileAlone`、[`App.openVault`](../app/app.go) |
-| MUST | 开发与测试不触碰正式数据：用 `make dev`（`Rmask-dev` 目录 + 内存密钥）或 `t.TempDir()` + `vault.StaticKey`。 | [devkey.go](../app/devkey.go)、[app_test.go](../app/app_test.go) |
+| MUST | 开发与测试不触碰正式数据：用 `make dev`（`Rmask-dev` 目录 + `dev.key` 文件密钥）或 `t.TempDir()` + `vault.StaticKey`。 | [devkey.go](../app/devkey.go)、[app_test.go](../app/app_test.go) |
 | MUST | `core` 只用 Go 标准库，不依赖 `app/`、UI 或 macOS，以便未来 MCP Server 直接引用。 | [core/go.mod](../core/go.mod) 无 require |
 
 ## 检测规则与 Detector

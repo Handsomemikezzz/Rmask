@@ -26,6 +26,10 @@ export function DeleteMappings(arg1) {
   return window['go']['main']['App']['DeleteMappings'](arg1);
 }
 
+export function DeleteUnreadable() {
+  return window['go']['main']['App']['DeleteUnreadable']();
+}
+
 export function Discard() {
   return window['go']['main']['App']['Discard']();
 }
@@ -36,6 +40,10 @@ export function GetPolicy() {
 
 export function GetSettings() {
   return window['go']['main']['App']['GetSettings']();
+}
+
+export function ListUnreadable() {
+  return window['go']['main']['App']['ListUnreadable']();
 }
 
 export function ListVault() {

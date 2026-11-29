@@ -46,7 +46,7 @@ func TestKeychainItemOpensUpForOtherBuilds(t *testing.T) {
 	if isOpen(t) {
 		t.Fatal("a build-only item reports open")
 	}
-	got, err := newKeyProvider(false).Key()
+	got, err := newKeyProvider("", false).Key()
 	if err != nil || !bytes.Equal(got, key) {
 		t.Fatalf("key changed: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestKeychainItemOpensUpForOtherBuilds(t *testing.T) {
 
 func TestNewKeyIsOpen(t *testing.T) {
 	scratchKeychain(t)
-	k, err := newKeyProvider(true).Key()
+	k, err := newKeyProvider("", true).Key()
 	if err != nil || len(k) != 32 || !isOpen(t) {
 		t.Fatalf("new key: %v, open %v", err, isOpen(t))
 	}

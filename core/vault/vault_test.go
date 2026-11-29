@@ -227,3 +227,37 @@ func TestSetLimit(t *testing.T) {
 		t.Fatal("limit 0 accepted")
 	}
 }
+
+func TestMoveAsideDoesNotOverwriteEarlierCopy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vault.bin")
+	if err := os.WriteFile(path, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Occupy the name a same-second call would pick, so the collision is certain.
+	taken := fmt.Sprintf("%s.unreadable-%s", path, time.Now().Format("20060102-150405"))
+	if err := os.WriteFile(taken, []byte("earlier"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	to1, err := MoveAside(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	to2, err := MoveAside(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if to1 == to2 || to1 == taken || to2 == taken {
+		t.Fatalf("names collide: %q %q %q", taken, to1, to2)
+	}
+	for p, want := range map[string]string{taken: "earlier", to1: "first", to2: "second"} {
+		if b, err := os.ReadFile(p); err != nil || string(b) != want {
+			t.Fatalf("%s = %q, %v; want %q", p, b, err, want)
+		}
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("original path still present: %v", err)
+	}
+}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Action, api, CustomRule, Policy, Settings, Status } from './api'
+import { Action, api, CustomRule, Policy, Settings, Status, UnreadableFile } from './api'
 import { LangPref, useI18n } from './i18n'
 import { IconAlert, IconArrowRight, IconCopy, IconEye, IconEyeOff, IconPlus, IconTrash } from './icons'
 import { Playground } from './Playground'
@@ -32,6 +32,8 @@ export function SettingsView({ status, changed, onOpenVault }: Props) {
 
   const [s, setS] = useState<Settings | null>(null)
   useEffect(() => { api.GetSettings().then(setS).catch(() => {}) }, [])
+  const [old, setOld] = useState<UnreadableFile[]>([])
+  useEffect(() => { api.ListUnreadable().then((l) => setOld(l ?? [])).catch(() => {}) }, [status.ready])
   const { policy, version, update, reset } = usePolicy((e) => toast({ kind: 'error', title: errorText(e) }))
   const p = policy ?? EMPTY
   const broken = !!status.policyError
@@ -78,6 +80,17 @@ export function SettingsView({ status, changed, onOpenVault }: Props) {
       if (ev?.length) toast({ kind: 'warn', title: t.removed(ev.length) })
       changed()
     } catch (e) { fail(e) }
+  }
+
+  const oldMB = (old.reduce((n, f) => n + f.size, 0) / 1048576).toFixed(1)
+  const deleteOld = async () => {
+    const ok = await confirm({ title: t.unreadableTitle, body: t.unreadableBody(old.length), action: t.unreadableAction, danger: true })
+    if (!ok) return
+    try {
+      const n = await api.DeleteUnreadable()
+      toast({ kind: 'ok', title: t.unreadableDone(n) })
+    } catch (e) { fail(e) }
+    api.ListUnreadable().then((l) => setOld(l ?? [])).catch(() => {}) // show what is left, also after a partial failure
   }
 
   const actionOptions = (k: string) => ACTIONS.map((a) => {
@@ -178,6 +191,11 @@ export function SettingsView({ status, changed, onOpenVault }: Props) {
             <span className="st-label">{t.openVault}</span>
             <IconArrowRight size={13} />
           </button>
+          {old.length > 0 && (
+            <Row label={t.unreadable} tip={t.unreadableTip} note={t.unreadableInfo(old.length, oldMB)}>
+              <button className="btn sm danger" onClick={deleteOld}>{t.unreadableDelete}</button>
+            </Row>
+          )}
         </Group>
 
         <Group title={t.general}>

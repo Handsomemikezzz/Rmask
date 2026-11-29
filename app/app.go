@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -122,7 +123,7 @@ func (a *App) openVault(reset bool) {
 	a.keys, a.policy, a.policyOK = nil, nil, true
 	_, statErr := os.Stat(a.vaultPath())
 	fresh := errors.Is(statErr, os.ErrNotExist)
-	kp := &onceKey{inner: newKeyProvider(fresh || reset)}
+	kp := &onceKey{inner: newKeyProvider(a.dataDir, fresh || reset)}
 	v, err := vault.Open(a.vaultPath(), kp)
 	switch {
 	case err == nil:
@@ -209,7 +210,7 @@ func (a *App) ResetVault() (Status, error) {
 			return a.Status(), errors.New("couldn't move the unreadable detection rules aside")
 		}
 	}
-	if err := resetKey(); err != nil {
+	if err := resetKey(a.dataDir); err != nil {
 		a.mu.Unlock()
 		return a.Status(), err
 	}
@@ -217,6 +218,78 @@ func (a *App) ResetVault() (Status, error) {
 	a.pending = map[string]string{}
 	a.mu.Unlock()
 	return a.Status(), nil
+}
+
+// ---- unreadable old files -------------------------------------------------
+
+// UnreadableFile is an old vault or rules file that ResetVault or ResetPolicy
+// moved aside because it could not be opened.
+type UnreadableFile struct {
+	Name    string    `json:"name"` // the file name only, never a path
+	Size    int64     `json:"size"`
+	ModTime time.Time `json:"modTime"`
+}
+
+// unreadable lists the regular files in the data folder that were set aside;
+// called with mu held. Directories and symbolic links are never included.
+func (a *App) unreadable() ([]string, []UnreadableFile) {
+	var paths []string
+	var files []UnreadableFile
+	// ReadDir and a prefix test rather than filepath.Glob: the data folder's own
+	// path may contain characters Glob treats as patterns.
+	entries, err := os.ReadDir(a.dataDir)
+	if err != nil {
+		return nil, nil
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "vault.bin.unreadable-") && !strings.HasPrefix(name, "policy.bin.unreadable-") {
+			continue
+		}
+		fi, err := os.Lstat(filepath.Join(a.dataDir, name))
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		paths = append(paths, filepath.Join(a.dataDir, name))
+		files = append(files, UnreadableFile{Name: name, Size: fi.Size(), ModTime: fi.ModTime()})
+	}
+	return paths, files
+}
+
+// ListUnreadable lists the old files that were set aside because they could
+// not be read. Nothing else in the data folder is looked at.
+func (a *App) ListUnreadable() ([]UnreadableFile, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.dataDir == "" {
+		return nil, nil
+	}
+	_, files := a.unreadable()
+	return files, nil
+}
+
+// DeleteUnreadable deletes exactly the files ListUnreadable shows and returns
+// how many went. It takes no path or name from the UI. Files already deleted
+// stay deleted if a later one fails.
+func (a *App) DeleteUnreadable() (int, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.dataDir == "" {
+		return 0, nil
+	}
+	paths, _ := a.unreadable()
+	n, failed := 0, false
+	for _, p := range paths {
+		if err := os.Remove(p); err != nil {
+			failed = true
+			continue
+		}
+		n++
+	}
+	if failed {
+		return n, errors.New("couldn't delete some of the unreadable files")
+	}
+	return n, nil
 }
 
 // ---- masking --------------------------------------------------------------

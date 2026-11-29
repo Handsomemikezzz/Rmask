@@ -9,7 +9,7 @@
 - `make test`：core + app 的 Go 测试（不含前端类型检查）。
 - `cd app/frontend && npx tsc --noEmit`：前端类型检查（`make app` 构建时也会执行）。
 - `make fuzz`：脱敏/还原往返模糊测试 60 秒。
-- `make dev`：`-tags rmaskdev`，内存密钥 + `Rmask-dev` 数据目录，不碰 Keychain 和正式库。
+- `make dev`：`-tags rmaskdev`，密钥存 `Rmask-dev/dev.key` + `Rmask-dev` 数据目录，不碰 Keychain 和正式库。
 - `make app`：先跑 `make test`，再构建 universal `Rmask.app`。
 
 ## 始终适用的底线

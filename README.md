@@ -46,7 +46,7 @@ app/                       rmask/app（Wails v2.17）
   menu.go           原生菜单（按界面语言重建）；locale_darwin.go 读取系统首选语言
   keychain_darwin.go  vault 密钥存 macOS Keychain（cgo / Security.framework）
   clipboard_darwin.go NSPasteboard，还原结果带 Concealed/Transient 标记
-  devkey.go         仅 -tags rmaskdev：内存密钥 + 独立 Rmask-dev 目录
+  devkey.go         仅 -tags rmaskdev：密钥存 Rmask-dev/dev.key + 独立 Rmask-dev 目录
   frontend/         React + TypeScript，无运行时远程资源，构建时注入严格 CSP；i18n.tsx 为中英文文案
 ```
 
@@ -90,6 +90,7 @@ app/                       rmask/app（Wails v2.17）
 
 - `~/Library/Application Support/Rmask/vault.bin`：`RMV1` + nonce + AES-256-GCM 密文（AAD 绑定版本），目录 0700、文件 0600，临时文件 + fsync + rename 原子写入；写入失败时内存状态回滚。
 - 密钥 32 字节随机，存于登录钥匙串（service `dev.rmask.vault`），条目允许以你身份运行的程序无提示读取，App 更新或重新构建后不会要求输入登录密码。库文件存在但密钥缺失/不匹配时**不会覆盖**，App 提示重试或「新建」（旧文件改名保留）。
+- 无法打开的旧文件：「新建映射库」或「重置规则」会把无法读取的 `vault.bin` / `policy.bin` 改名为 `*.unreadable-<时间>` 保留，不会自动删除。设置里可以查看这些文件的个数和大小并手动删除；删除后无法恢复，对应的占位符将永远无法还原。
 - 不持久化：粘贴的原文、Agent 回复、还原结果。`settings.json` 只有剪贴板清除时长和界面语言。
 - **检测策略** `policy.bin`（与 `vault.bin` 同目录）：每类值的处理方式（脱敏 / 仅建议 / 关闭）、「总是脱敏」的词、「从不脱敏」的值、自定义规则。这些词表本身可能就是敏感值，所以不放进 `settings.json`，而是单独加密：`RMP1` + nonce + AES-256-GCM 密文（AAD 绑定版本），密钥由映射库的 32 字节密钥经 HMAC-SHA256 派生（域分离，不直接复用），同样原子写入、0600。密码、API Key、Token、Secret、私钥这 5 类凭据不能关闭；词与规则有长度和数量上限，校验失败的错误信息不含任何词或规则内容。文件不存在时使用默认策略（全部脱敏、启发式建议开启）。**文件损坏或密钥不匹配时 fail closed**：脱敏、预览、复制一律拒绝，状态里给出固定的 `policyError`，文件原样保留；只有用户在设置里选择「重置」才把它改名为 `policy.bin.unreadable-<时间>` 并从默认策略重新开始（丢了「总是脱敏」的词意味着泄露，所以绝不自动重建）。「新建映射库」会换掉密钥，同时把旧的 `policy.bin` 一并改名保留。
 - **保留策略**：新库默认目标 2000 条，设置中可选 200 / 2000 / 200000（上限 200000）；按最近使用淘汰；**最近一次复制所涉及的映射永不被淘汰**，所以一次脱敏的值比目标还多时也能完整还原（此时库会暂时超过目标）。目标保存在 `vault.bin` 中，已有的库保持原来的目标，在设置中选择后才改变。库里已有的值按长度分组、用滚动哈希一次扫描文本查找，预览耗时随文本长度和不同长度的个数增长，基本不随条数增长；但每次复制都要重写整个库文件。实测 200000 条时库文件约 36 MB，复制一次约 0.3 秒，预览 7 KB / 100 KB / 1 MB 文本约 0.06 / 0.14 / 0.9 秒。被淘汰的数量会在复制后的提示中说明。
@@ -111,7 +112,7 @@ app/                       rmask/app（Wails v2.17）
 
 ## 开发
 
-`make dev` 以 `-tags rmaskdev` 运行：使用进程内随机密钥和独立的 `Rmask-dev` 数据目录，从不访问 Keychain 和正式库（否则每次重新编译都会因签名变化触发钥匙串授权弹窗）。重启 dev 进程后旧的 dev 库无法解密，界面会提示新建，这是预期行为。浏览器访问 `http://localhost:34115` 可调试同一套后端。
+`make dev` 以 `-tags rmaskdev` 运行：使用独立的 `Rmask-dev` 数据目录，从不访问 Keychain 和正式库（否则每次重新编译都会因签名变化触发钥匙串授权弹窗）。密钥存在 `Rmask-dev/dev.key`，重启后可以继续使用；该文件与库放在同一目录，开发库因此不受加密保护，只用于开发。从旧版本（进程内随机密钥）升级后，第一次启动还需要新建一次映射库。浏览器访问 `http://localhost:34115` 可调试同一套后端。
 
 ## 已知限制
 
