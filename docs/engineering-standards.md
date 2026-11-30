@@ -1,6 +1,6 @@
 # 工程规范
 
-强度：**MUST** 为已承诺的底线，例外需维护者决定；**SHOULD** 为默认选择，偏离时在变更说明里写原因；**FREE** 由实现者决定。每条规则写明保护的结果和能区分对错的证据。依据主要是 [README.md](../README.md) 的公开承诺和源码注释中的设计决定；归属与调用路径见 [architecture.md](architecture.md)。
+强度：**MUST** 为已承诺的底线，例外需维护者决定；**SHOULD** 为默认选择，偏离时在变更说明里写原因；**FREE** 由实现者决定。每条规则写明保护的结果和能区分对错的证据。依据主要是 [README.zh-CN.md](../README.zh-CN.md)（英文版 [README.md](../README.md) 为其翻译）的公开承诺和源码注释中的设计决定；归属与调用路径见 [architecture.md](architecture.md)。
 
 ## 安全不变量
 
@@ -12,7 +12,7 @@
 | MUST | 脱敏 fail closed：Detector 报错、自检失败、落库失败时，没有输出也不复制。不得加“检测失败时按原文输出”之类的降级路径。 | `TestDetectorFailureFailsClosed`、`TestSafetyCheckRefusesInconsistentMappings`、`App.CopyMasked` 的顺序 |
 | MUST | 映射先落库成功，再写剪贴板；预览阶段的占位符只存内存。 | [`App.CopyMasked`](../app/app.go)、`TestPreviewThenCommitKeepsPlaceholders` |
 | MUST | 还原值留在 Go 侧，只在用户显示或复制时交给界面；复制还原结果时带 Concealed 标记并按设置清除。 | [`App.Restore`](../app/app.go)、[clipboard_darwin.go](../app/clipboard_darwin.go)；无自动化测试，需手工验证 |
-| MUST | App 不发起网络请求、不加载远程资源；构建产物保留 [vite.config.ts](../app/frontend/vite.config.ts) 注入的 CSP。新增依赖不得引入遥测或远程调用。 | 构建产物 `index.html` 中的 CSP；README「已验证」的 socket 检查（手工） |
+| MUST | App 不发起网络请求、不加载远程资源；构建产物保留 [vite.config.ts](../app/frontend/vite.config.ts) 注入的 CSP。新增依赖不得引入遥测或远程调用。 | 构建产物 `index.html` 中的 CSP；README.zh-CN.md「已验证」的 socket 检查（手工） |
 | MUST | 库文件存在而无法解密时不覆盖、不新建密钥；“新建”只把旧文件改名保留。 | `TestWrongKeyLeavesFileAlone`、[`App.openVault`](../app/app.go) |
 | MUST | 开发与测试不触碰正式数据：用 `make dev`（`Rmask-dev` 目录 + `dev.key` 文件密钥）或 `t.TempDir()` + `vault.StaticKey`。 | [devkey.go](../app/devkey.go)、[app_test.go](../app/app_test.go) |
 | MUST | `core` 只用 Go 标准库，不依赖 `app/`、UI 或 macOS，以便未来 MCP Server 直接引用。 | [core/go.mod](../core/go.mod) 无 require |
@@ -25,7 +25,7 @@
 - MUST：新增或放宽规则时，在 [corpus_test.go](../core/engine/corpus_test.go) 增加应脱敏与不应脱敏的样本；每例往返还原逐字节一致。git SHA、UUID、版本号、`max_tokens` 等误报样本须继续不脱敏。
 - SHOULD：置信度沿用现有分层：厂商格式 High，命名字段按值形态 High/Medium，启发式只给 Low（建议，默认不脱敏）。
 - MUST：从 Magpie 移植的代码保留文件头注明来源，许可证见 [third_party/MAGPIE_LICENSE](../third_party/MAGPIE_LICENSE)。
-- 远程模型：README「未来：模型与 MCP」写明需把远程服务明确为可信边界、默认不发送原文。接入前须获维护者决定（**待决**）。
+- 远程模型：README.zh-CN.md「未来：模型与 MCP」写明需把远程服务明确为可信边界、默认不发送原文。接入前须获维护者决定（**待决**）。
 
 ## 占位符与还原
 
@@ -69,7 +69,7 @@
 | 修 Bug | 能区分修复前后的回归测试（修复前失败、修复后通过），或说明为何无法取得、用了什么替代验证 |
 
 - MUST：报告中区分“运行并通过”“只读过测试”“手工验证”“未验证”。没有 CI，所有结论都写明是本地运行。
-- SHOULD：README「已验证」只记录实际执行过的验证；行为变化使其失效时一并更新。
+- SHOULD：README.zh-CN.md「已验证」只记录实际执行过的验证；行为变化使其失效时一并更新。
 
 ## 观察与待决
 
@@ -84,4 +84,4 @@
 
 有真实故障、证据和预防方式时，追加到本节（条目多了再拆成 `docs/lessons.md`）。格式：现象 → 根因 → 预防/检查。没有实际教训时不要新增条目。
 
-- **占位符粘连误解析**（`FuzzRoundTrip` 发现，见 README「对 Magpie 的复用与重新设计」与 `NewID` 注释）。现象：两个占位符粘在一起时可能被错误切分。根因：全字母的 id 与全字母的 Kind 无法区分。预防：`NewID` 保证 id 至少含一个数字（`TestNewIDHasDigit`、`TestRestoreGluedPlaceholders`）；改占位符格式时必须跑 `make fuzz`。保存的 fuzz 语料在 [testdata/fuzz/FuzzRoundTrip](../core/engine/testdata/fuzz/FuzzRoundTrip/)，`go test` 会把它当回归用例执行。
+- **占位符粘连误解析**（`FuzzRoundTrip` 发现，见 README.zh-CN.md「对 Magpie 的复用与重新设计」与 `NewID` 注释）。现象：两个占位符粘在一起时可能被错误切分。根因：全字母的 id 与全字母的 Kind 无法区分。预防：`NewID` 保证 id 至少含一个数字（`TestNewIDHasDigit`、`TestRestoreGluedPlaceholders`）；改占位符格式时必须跑 `make fuzz`。保存的 fuzz 语料在 [testdata/fuzz/FuzzRoundTrip](../core/engine/testdata/fuzz/FuzzRoundTrip/)，`go test` 会把它当回归用例执行。

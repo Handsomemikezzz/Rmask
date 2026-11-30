@@ -1,6 +1,6 @@
 # Rmask — Agent 入口
 
-本文件适用于整个仓库。产品行为与设计取舍以 [README.md](README.md) 为准；模块归属与调用路径见 [docs/architecture.md](docs/architecture.md)；不变量、事件响应与验收见 [docs/engineering-standards.md](docs/engineering-standards.md)。按任务只读需要的部分。
+本文件适用于整个仓库。产品行为与设计取舍以 [README.zh-CN.md](README.zh-CN.md)（中文原文；英文版 [README.md](README.md) 为其翻译）为准；模块归属与调用路径见 [docs/architecture.md](docs/architecture.md)；不变量、事件响应与验收见 [docs/engineering-standards.md](docs/engineering-standards.md)。按任务只读需要的部分。
 
 ## 仓库与命令
 

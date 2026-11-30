@@ -1,6 +1,6 @@
 # 架构归属
 
-本页回答：一个行为由谁负责、谁写权威状态、跨边界传什么、失败时谁兜底。产品层面的行为承诺与技术选型原因见 [README.md](../README.md)（「架构」「脱敏引擎行为」「本地映射存储」「安全边界」），这里不重复。
+本页回答：一个行为由谁负责、谁写权威状态、跨边界传什么、失败时谁兜底。产品层面的行为承诺与技术选型原因见 [README.zh-CN.md](../README.zh-CN.md)（「架构」「脱敏引擎行为」「本地映射存储」「安全边界」），这里不重复。
 
 状态标记：**已实现**＝源码与测试可证；**观察**＝从源码读出、尚无测试或决定作依据；**待决**＝需要维护者裁决。
 
@@ -51,7 +51,7 @@
 2. App 把 `restored` 段的文本清空后再交给前端；真实值只在 `RevealRestored`（用户点眼睛）时返回。
 3. `CopyRestored` 重新还原并以 Concealed 标记写剪贴板；有还原值且设置 >0 秒时启动定时器，`changeCount` 未变才清除；`shutdown` 时同样清除。
 
-证据：`TestRestoreKeepsAgentEdits`、`TestRestoreReportsWithoutGuessing`、`TestRestoreSegmentsCoverText` 等（[restore_test.go](../core/engine/restore_test.go)）。剪贴板标记、定时清除与 Keychain 行为**没有自动化测试**，只有 README「已验证」中的一次手工打包验证记录。
+证据：`TestRestoreKeepsAgentEdits`、`TestRestoreReportsWithoutGuessing`、`TestRestoreSegmentsCoverText` 等（[restore_test.go](../core/engine/restore_test.go)）。剪贴板标记、定时清除与 Keychain 行为**没有自动化测试**，只有 README.zh-CN.md「已验证」中的一次手工打包验证记录。
 
 ### 3. 打开、重试与重置映射库（风险：覆盖或孤立已有映射）— 已实现
 
