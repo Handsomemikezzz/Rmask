@@ -54,6 +54,13 @@ type Options struct {
 	// its Allow values are never masked unless selected by hand (Include).
 	// Heuristic=false leaves out the entropy heuristic when Detectors is nil.
 	Policy *policy.Config
+
+	// CompiledPolicy takes precedence over Policy when set.
+	CompiledPolicy *policy.Compiled
+	// ForceKnown remasks explicitly tracked values at word boundaries.
+	ForceKnown []Known
+	// AssignID supplies candidates for new mappings. Nil uses NewID.
+	AssignID AssignFunc
 }
 
 // Item is one distinct value found in the text.
@@ -103,71 +110,72 @@ type span struct {
 	f           detect.Finding
 	selected    bool
 	placeholder string // set for known values
+	knownID     string // optional ID supplied by a KnownMatcher
+	forced      bool
 }
 
 // Analyze masks text. It never returns an output that still holds a masked
 // value or that would not restore to the input: on any failure it returns an
 // error and no output.
 func Analyze(text string, o Options, m Mappings) (*Analysis, error) {
+	plan, err := buildPlan(text, PlanOptions{Options: o}, true)
+	if err != nil {
+		return nil, err
+	}
+	return renderAnalysis(plan, m, o.AssignID, true)
+}
+
+func buildPlan(text string, o PlanOptions, legacyErrors bool) (*MaskPlan, error) {
 	if len(text) > MaxInput {
 		return nil, ErrTooLarge
 	}
 	if !utf8.ValidString(text) {
 		return nil, errors.New("rmask: the text is not valid UTF-8")
 	}
+
 	dets := o.Detectors
 	if dets == nil {
 		dets = detect.Default()
-		if o.Policy != nil && !o.Policy.Heuristic {
+		if (o.CompiledPolicy != nil && !o.CompiledPolicy.Heuristic()) ||
+			(o.CompiledPolicy == nil && o.Policy != nil && !o.Policy.Heuristic) {
 			dets = []detect.Detector{detect.Rules{}}
 		}
 	}
+	if o.KeyedContext != "" {
+		dets = append(append([]detect.Detector(nil), dets...), keyedDetector(o.KeyedContext))
+	}
 	ignore := toSet(o.Ignore)
 	include := toSet(o.Include)
-	var allow map[string]bool
-	userDets := map[int]bool{} // indexes into dets of the user's own rules
-	if o.Policy != nil {
+	allows := func(string) bool { return false }
+	actionFor := func(string) policy.Action { return policy.Mask }
+	userIndex := -1
+	if o.CompiledPolicy != nil {
+		allows, actionFor = o.CompiledPolicy.Allows, o.CompiledPolicy.ActionFor
+		dets = append(append([]detect.Detector(nil), dets...), userDetector{compiled: o.CompiledPolicy})
+		userIndex = len(dets) - 1
+	} else if o.Policy != nil {
 		if err := o.Policy.Validate(); err != nil {
 			return nil, ErrBadPolicy
 		}
-		allow = toSet(o.Policy.Allow)
-		dets = append(append([]detect.Detector{}, dets...), userDetector{o.Policy})
-		userDets[len(dets)-1] = true
+		allow := toSet(o.Policy.Allow)
+		allows = func(v string) bool { return allow[v] }
+		actionFor = o.Policy.ActionFor
+		dets = append(append([]detect.Detector(nil), dets...), userDetector{cfg: o.Policy})
+		userIndex = len(dets) - 1
 	}
-	// allowed: a value the user said is never masked; picking it by hand wins
-	allowed := func(v string) bool { return allow[v] && !include[v] }
-
-	res := &Analysis{}
-
-	// placeholders already in the text are kept as they are
-	existing := FindPlaceholders(text)
-	var unknownExisting int
-	seen := map[string]bool{}
-	for _, t := range existing {
-		if _, ok := m.ValueOf(t.Canonical); ok {
-			if !seen[t.Canonical] {
-				res.Existing = append(res.Existing, t.Canonical)
-				seen[t.Canonical] = true
-			}
-		} else {
-			unknownExisting++
-		}
-	}
-	protected := func(a, b int) bool {
-		for _, t := range existing {
-			if a < t.End && b > t.Start {
-				return true
-			}
-		}
-		return false
-	}
+	plan := &MaskPlan{text: text, existing: FindPlaceholders(text), include: include, ignore: ignore, allows: allows}
+	protected := plan.protected
+	allowed := plan.Exempts
 
 	// 1. what the detectors find
 	var base []span
 	for di, d := range dets {
 		fs, err := d.Detect(text)
 		if err != nil {
-			return nil, fmt.Errorf("rmask: detector %s failed: %w", d.Name(), err)
+			if legacyErrors {
+				return nil, fmt.Errorf("rmask: detector %s failed: %w", d.Name(), err)
+			}
+			return nil, errDetectorFailed
 		}
 		for _, f := range fs {
 			if f.Start < 0 || f.End > len(text) || f.End <= f.Start || protected(f.Start, f.End) {
@@ -184,8 +192,8 @@ func Analyze(text string, o Options, m Mappings) (*Analysis, error) {
 				continue
 			}
 			sel := !ignore[v] && (f.Confidence >= detect.Medium || include[v])
-			if o.Policy != nil && !userDets[di] {
-				switch o.Policy.ActionFor(f.Kind) {
+			if di != userIndex {
+				switch actionFor(f.Kind) {
 				case policy.Off:
 					continue // (a value picked by hand is added below)
 				case policy.Suggest:
@@ -232,9 +240,24 @@ func Analyze(text string, o Options, m Mappings) (*Analysis, error) {
 		return repeated[v] || ignore[v] || allowed(v) || !repeatable(v)
 	}, protected)...)
 
-	// 4. one span per masked region; suggestions only where nothing is masked
+	extra = append(extra, plan.forcedSpans(o.ForceKnown)...)
+	matches, err := plan.blindSpans(o.KnownMatcher, repeated)
+	if err != nil {
+		return nil, err
+	}
+	candidates := append(append(base, extra...), matches...)
+	if !legacyErrors {
+		plan.candidates = candidates
+	}
+	plan.spans = resolveSpans(text, candidates)
+	return plan, nil
+}
+
+// resolveSpans keeps one span per masked region and retains suggestions only
+// where nothing is masked.
+func resolveSpans(text string, candidates []span) []span {
 	var sel, unsel []span
-	for _, s := range append(base, extra...) {
+	for _, s := range candidates {
 		if s.selected {
 			sel = append(sel, s)
 		} else {
@@ -252,13 +275,46 @@ func Analyze(text string, o Options, m Mappings) (*Analysis, error) {
 	}
 	sort.SliceStable(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
 
+	return spans
+}
+
+func renderAnalysis(plan *MaskPlan, m Mappings, assign AssignFunc, detailed bool) (*Analysis, error) {
+	text, spans := plan.text, plan.spans
+	res := &Analysis{}
+	var unknownExisting int
+	seen := map[string]bool{}
+	for _, t := range plan.existing {
+		if _, ok := m.ValueOf(t.Canonical); ok {
+			if !seen[t.Canonical] {
+				res.Existing = append(res.Existing, t.Canonical)
+				seen[t.Canonical] = true
+			}
+		} else {
+			unknownExisting++
+		}
+	}
+
 	// 5. one item per distinct value
 	index := map[string]int{}
+	var knownIDs map[int]string
 	for _, s := range spans {
 		v := text[s.start:s.end]
 		key := v
 		if !s.selected {
 			key = "\x00" + v // a suggestion is its own item until it is accepted
+		}
+		if s.knownID != "" {
+			if knownIDs == nil {
+				knownIDs = make(map[int]string)
+			}
+			i, ok := index[key]
+			if !ok {
+				i = len(res.Items)
+			}
+			if old := knownIDs[i]; old != "" && old != s.knownID {
+				return nil, ErrUnsafe
+			}
+			knownIDs[i] = s.knownID
 		}
 		if i, ok := index[key]; ok {
 			it := &res.Items[i]
@@ -268,12 +324,20 @@ func Analyze(text string, o Options, m Mappings) (*Analysis, error) {
 		}
 		index[key] = len(res.Items)
 		it := Item{Value: v, Kind: s.f.Kind, Field: s.f.Field, Rule: s.f.Rule, Detector: s.f.Detector,
-			Confidence: s.f.Confidence.String(), Selected: s.selected, Count: 1, Hint: Hint(v), Placeholder: s.placeholder}
+			Confidence: s.f.Confidence.String(), Selected: s.selected, Count: 1, Placeholder: s.placeholder}
+		if detailed {
+			it.Hint = Hint(v)
+		}
 		res.Items = append(res.Items, it)
 	}
 
 	// 6. placeholders: the one a value already has, else a new one
 	used := map[string]bool{}
+	var usedIDs map[string]bool
+	if assign != nil {
+		usedIDs = make(map[string]bool)
+	}
+	var lowerText string
 	for i := range res.Items {
 		it := &res.Items[i]
 		if !it.Selected {
@@ -283,17 +347,36 @@ func Analyze(text string, o Options, m Mappings) (*Analysis, error) {
 		if !ValidKind(it.Kind) {
 			it.Kind = detect.KindSecret
 		}
+		if id := knownIDs[i]; id != "" {
+			p, ok := m.PlaceholderByID(id)
+			_, mappedID, issued := canonicalIssued(p)
+			if !ok || !issued || mappedID != id || (it.Placeholder != "" && it.Placeholder != p) {
+				return nil, ErrUnsafe
+			}
+			it.Placeholder = p
+		}
 		if p, ok := m.PlaceholderFor(it.Value); ok {
+			if knownIDs[i] != "" && p != it.Placeholder {
+				return nil, ErrUnsafe
+			}
 			it.Placeholder = p
 		}
 		if it.Placeholder == "" || used[it.Placeholder] {
-			p, err := newPlaceholder(it.Kind, text, m, used)
+			if lowerText == "" {
+				lowerText = strings.ToLower(text)
+			}
+			p, err := newPlaceholder(it.Kind, it.Value, lowerText, m, used, usedIDs, assign)
 			if err != nil {
 				return nil, err
 			}
 			it.Placeholder, it.New = p, true
 		}
 		used[it.Placeholder] = true
+		if usedIDs != nil {
+			if i := strings.LastIndexByte(it.Placeholder, '_'); i >= 0 {
+				usedIDs[it.Placeholder[i+1:]] = true
+			}
+		}
 	}
 
 	// 7. the output and the segments
@@ -307,37 +390,41 @@ func Analyze(text string, o Options, m Mappings) (*Analysis, error) {
 		}
 		i := index[key]
 		if last < s.start {
-			res.Input = append(res.Input, Segment{text[last:s.start], -1})
-			res.Masked = append(res.Masked, Segment{text[last:s.start], -1})
+			if detailed {
+				res.Input = append(res.Input, Segment{text[last:s.start], -1})
+				res.Masked = append(res.Masked, Segment{text[last:s.start], -1})
+			}
 			out.WriteString(text[last:s.start])
 		}
-		res.Input = append(res.Input, Segment{v, i})
+		masked := v
 		if s.selected {
-			p := res.Items[i].Placeholder
-			res.Masked = append(res.Masked, Segment{p, i})
-			out.WriteString(p)
-		} else {
-			res.Masked = append(res.Masked, Segment{v, i})
-			out.WriteString(v)
+			masked = res.Items[i].Placeholder
 		}
+		if detailed {
+			res.Input = append(res.Input, Segment{v, i})
+			res.Masked = append(res.Masked, Segment{masked, i})
+		}
+		out.WriteString(masked)
 		last = s.end
 	}
 	if last < len(text) {
-		res.Input = append(res.Input, Segment{text[last:], -1})
-		res.Masked = append(res.Masked, Segment{text[last:], -1})
+		if detailed {
+			res.Input = append(res.Input, Segment{text[last:], -1})
+			res.Masked = append(res.Masked, Segment{text[last:], -1})
+		}
 		out.WriteString(text[last:])
 	}
 	res.Output = out.String()
 
 	// 8. self-checks: no masked value is left, and the output restores to the input
-	if err := verify(text, res, m); err != nil {
+	if err := verify(text, res, m, plan.forced); err != nil {
 		return nil, err
 	}
 
-	if len(res.Existing) > 0 {
+	if detailed && len(res.Existing) > 0 {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("The text already contains %d Rmask placeholder(s); they were kept as they are.", len(res.Existing)))
 	}
-	if unknownExisting > 0 {
+	if detailed && unknownExisting > 0 {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("%d placeholder-like token(s) in the text are not in your vault and were kept as written.", unknownExisting))
 	}
 	return res, nil
@@ -402,6 +489,10 @@ func merge(text string, in []span) []span {
 			if cur.placeholder == "" {
 				cur.placeholder = s.placeholder
 			}
+			if cur.knownID == "" {
+				cur.knownID = s.knownID
+			}
+			cur.forced = cur.forced || s.forced
 			continue
 		}
 		if s.end > cur.end {
@@ -409,6 +500,8 @@ func merge(text string, in []span) []span {
 			cur.f.End = s.end
 			cur.f.Rule = "merged"
 			cur.placeholder = "" // the merged value is a new one
+			cur.knownID = ""
+			cur.forced = false
 		}
 	}
 	return out
@@ -423,6 +516,8 @@ func priority(s span) int {
 	case s.f.Detector == "rules" && s.f.Rule != "field" && s.f.Rule != "cjk-field":
 		return 5
 	case s.f.Detector == "rules":
+		return 4
+	case s.f.Detector == "propagated":
 		return 4
 	case s.f.Detector == "known":
 		return 3
@@ -581,15 +676,32 @@ func rollHash(v string) uint64 {
 	return h
 }
 
-func newPlaceholder(kind, text string, m Mappings, used map[string]bool) (string, error) {
-	lower := strings.ToLower(text)
-	for range 64 {
-		id, err := NewID()
-		if err != nil {
-			return "", err
+// AssignFunc produces a candidate ID for a new value at the given attempt
+// number. Candidate IDs are always checked by the engine.
+type AssignFunc func(kind, value string, attempt int) (string, error)
+
+var errAssignID = errors.New("rmask: placeholder id allocation failed")
+
+func newPlaceholder(kind, value, lowerText string, m Mappings, used, usedIDs map[string]bool, assign AssignFunc) (string, error) {
+	for attempt := range 64 {
+		var id string
+		var err error
+		if assign == nil {
+			id, err = NewID()
+			if err != nil {
+				return "", err
+			}
+		} else {
+			id, err = assign(kind, value, attempt)
+			if err != nil {
+				return "", errAssignID
+			}
+			if CheckID(id) != nil || usedIDs[id] {
+				continue
+			}
 		}
 		p := Format(kind, id)
-		if used[p] || strings.Contains(lower, id) {
+		if used[p] || strings.Contains(lowerText, id) {
 			continue
 		}
 		if _, taken := m.PlaceholderByID(id); taken {
@@ -604,8 +716,9 @@ func newPlaceholder(kind, text string, m Mappings, used map[string]bool) (string
 // distinctive enough to have been masked everywhere, and restoring the output
 // must give back exactly what restoring the input gives (the input itself,
 // unless it already held placeholders).
-func verify(text string, res *Analysis, m Mappings) error {
+func verify(text string, res *Analysis, m Mappings, forced map[string]bool) error {
 	mine := map[string]string{}
+	var selected []string
 	for _, it := range res.Items {
 		if !it.Selected {
 			continue
@@ -614,15 +727,9 @@ func verify(text string, res *Analysis, m Mappings) error {
 			// a reused placeholder must restore through the store as it is
 			mine[it.Placeholder] = it.Value
 		}
-		if repeatable(it.Value) && len(occurrences(res.Output, it.Value, len(it.Value) < 12)) > 0 {
-			return ErrUnsafe
-		}
+		selected = append(selected, it.Value)
 	}
-	both := overlay{mine, m}
-	if restoreText(res.Output, both) != restoreText(text, m) {
-		return ErrUnsafe
-	}
-	return nil
+	return verifyRendered(text, res.Output, overlay{mine, m}, selected, forced)
 }
 
 type overlay struct {

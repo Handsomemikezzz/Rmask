@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const nameMarkers = `(?i:pass|pwd|pw\b|secret|token|key|credential|auth|cookie|session)`
@@ -233,6 +234,28 @@ func parseValue(s string, p int, header bool) (a, b int, quoted bool) {
 // finding: placeholders, references, paths, versions, types and examples are
 // not secrets.
 func fieldValue(s, name string, a, b int, quoted bool, kind string, header bool) (Finding, bool) {
+	return rateFieldValue(s, name, a, b, quoted, kind, header, false)
+}
+
+// KeyedValue rates an entire decoded value using its field name as context.
+// Both offsets refer to value, including any quotes or control characters
+// that are part of the value itself.
+func KeyedValue(name, value string) (Finding, bool) {
+	if !utf8.ValidString(name) || !utf8.ValidString(value) {
+		return Finding{}, false
+	}
+	cls, ok := classifyName(name)
+	if !ok {
+		return Finding{}, false
+	}
+	f, ok := rateFieldValue(value, name, 0, len(value), true, cls.kind, cls.header, true)
+	if ok {
+		f.Field = name
+	}
+	return f, ok
+}
+
+func rateFieldValue(s, name string, a, b int, quoted bool, kind string, header, decoded bool) (Finding, bool) {
 	if b <= a || b-a > 4096 {
 		return Finding{}, false
 	}
@@ -240,13 +263,13 @@ func fieldValue(s, name string, a, b int, quoted bool, kind string, header bool)
 	if !notAVariable(v) || commonPlaceholder(v) || pathValue(v) || urlValue(v) || versionRe.MatchString(v) || timestampRe.MatchString(v) {
 		return Finding{}, false
 	}
-	if strings.ContainsAny(v, "\n\r") {
+	if !decoded && strings.ContainsAny(v, "\n\r") {
 		return Finding{}, false
 	}
 	if !quoted && (codeReference(v) || strings.ContainsAny(v, "([") || b < len(s) && (s[b] == '(' || s[b] == '[')) {
 		return Finding{}, false
 	}
-	if strings.IndexFunc(v, func(r rune) bool {
+	if !decoded && strings.IndexFunc(v, func(r rune) bool {
 		return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
 	}) >= 0 {
 		return Finding{}, false // prose, not a credential

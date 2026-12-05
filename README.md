@@ -28,10 +28,11 @@ Paste → Mask → Copy → AI Agent → Paste → Restore
 2. **Give it to the agent**: hand the result to the AI agent. It only sees placeholders.
 3. **Restore**: paste the agent's reply back. Rmask puts the original values back by placeholder, and the agent's changes to everything else are kept as written.
 
-This release delivers two parts:
+This release delivers three parts:
 
-- **Rmask Core** (`core/`): a standalone Go module with no third-party dependencies. It contains detection, masking, restoring and the encrypted vault. It does not depend on the app, the UI or macOS, so a future MCP server can use it directly.
-- **Rmask App** (`app/`): a standalone macOS application (Wails v2 + React), the first product form of Core.
+- **Rmask Core** (`core/`): a standalone Go module with no third-party dependencies. It contains detection, masking, restoring and the encrypted vault. It does not depend on the app, the gateway, the UI or macOS, and both product forms below share it.
+- **Rmask App** (`app/`): a standalone macOS application (Wails v2 + React) for individuals, used offline.
+- **Rmask Gateway** (`gateway/`): a multi-tenant outbound LLM masking gateway for deployment inside a team. It supports Anthropic Messages, OpenAI Chat Completions and OpenAI Responses. Clients connect by pointing their base URL at the gateway: requests are masked before they leave, and model replies are restored according to authorization. Mappings are isolated per tenant and user, encrypted and kept in Redis. It evolves alongside the personal app and shares `core/`. Design, security model and implementation status: [docs/gateway-plan.md](docs/gateway-plan.md) (in Chinese).
 
 ## Features
 
@@ -127,6 +128,12 @@ app/                       rmask/app (Wails v2.17)
   clipboard_darwin.go NSPasteboard; restored results carry Concealed/Transient markers
   devkey.go         only with -tags rmaskdev: the key lives in Rmask-dev/dev.key + a separate Rmask-dev folder
   frontend/         React + TypeScript, no remote resources at runtime, a strict CSP injected at build time; i18n.tsx holds the Chinese and English strings
+gateway/                   rmask/gateway (Go 1.24; depends on go-redis, yaml.v3)
+  cmd/rmask-gateway/  entry point: loads configuration, checks the Redis deployment, serves HTTP (listens on 127.0.0.1:8080 by default)
+  internal/protocol/  adapters for the three protocols: field allowlists, logical-value decoding, per-block streaming restore
+  internal/proxy/     request flow: authenticate → mask → atomic commit → forward → restore
+  internal/store/     Redis (atomic commits in Lua) and an explicitly enabled in-memory store
+  internal/known/ keys/ authn/ authz/ config/ audit/  known-value matcher, key derivation, identity, restore authorization, configuration, plaintext-free audit
 ```
 
 **Design principle: detectors identify, deterministic code masks and restores.** `detect.Detector` only returns `Finding{Start, End, Kind, Confidence, …}`; replacing, de-duplicating, assigning placeholders and restoring all happen deterministically in `engine`. A future Decision Model or local model only has to implement the same interface; it cannot rewrite the original text directly.
@@ -159,6 +166,26 @@ These results come from runs on a local machine; there is no CI.
 
 - `core`: the detection corpus (.env / YAML / JSON / escaped JSON / Python / JS / Go / curl / HTTP headers / logs / Chinese / PEM / XML / TOML / connection strings / vendor tokens / Chinese and English personal information, plus a set of samples that must not be masked, including timestamps, snowflake IDs, order numbers, IPs, `git@host:repo` and `pkg@version`: git SHAs, sha256, UUIDs, version numbers, `max_tokens`, placeholder examples and so on), with every case checked for a byte-for-byte identical round trip; repeated values, known values across texts, ignore / manual, suggestions, existing placeholders, placeholder uniqueness, detector failure, out-of-range results, mapping inconsistency triggering the safety check, overlap merging, restore tolerance and problem reports, vault encryption / reopening / wrong key / retention policy / delete / clear / rollback on write failure. `FuzzRoundTrip` ran about 500,000 executions with no failure.
 - The packaged app (real Keychain): mask and copy → quit completely → relaunch → paste a reply in which a field name was changed and a line added → all 7 placeholders were restored, byte for byte as expected; none of the original values, placeholders or field names can be found in `vault.bin`; after restoring, the clipboard carries the Concealed marker and was cleared after 60 seconds; the running process has no network socket at all.
+- `gateway` (local machine, Redis 8.0.1): `make test-gateway` (`go test -race`, 9 packages) passed. The tests cover:
+  - round trips through a mock upstream for all three protocols (streaming and non-streaming);
+  - logical-value identity and double escaping;
+  - per-block tool authorization, including the final copies in `response.failed` / `response.incomplete`;
+  - Responses continuation ownership;
+  - six gateway instances sharing one Redis scope and converging on one mapping;
+  - one request reusing 640 earlier values;
+  - a lease keeping an open stream's mappings from eviction;
+  - lost-acknowledgement injection and a Redis process restart;
+  - no plaintext in audit records or in the store.
+
+  `FuzzStreamRestore` ran for 10 seconds and `FuzzRoundTrip` for 15 seconds, with no failure.
+
+  A scope of 200,000 mappings (same machine, unix socket, timed in process):
+  - first request on a cold cache: 1.18–1.40 s;
+  - warm reuse-only requests: p50 2.31 ms, p95 4.32 ms, p99 6.54 ms;
+  - four tenants concurrently: 759 requests/s, p99 82.32 ms.
+
+  Full numbers: [docs/gateway-plan.md §8.3](docs/gateway-plan.md#83-本机实测20-万条作用域真实-redis-8).
+- **Not yet verified for the gateway**: replay with the real Anthropic / OpenAI SDKs (`TestSDKReplay` is skipped by default), per-model compatibility of extended thinking, Redis failover injection, and a load test at the 8192-reuse limit.
 
 ## Development
 
@@ -171,6 +198,10 @@ Common commands (see the `Makefile`):
 - `make fuzz`: the mask/restore round-trip fuzz test for 60 seconds.
 - `make dev`: see above.
 - `make app`: runs `make test`, then builds the universal `Rmask.app`.
+- `make test-gateway`: gateway tests (`go test -race`); the Redis tests need a local `redis-server` 7.4 or later. `make test` does not include the gateway.
+- `make fuzz-stream`: the bounded streaming-restore fuzz test for 60 seconds.
+- `make gateway`: builds `gateway/build/rmask-gateway`. At run time Redis must be 7.4 or later with `maxmemory-policy noeviction` and `appendonly yes`, or the gateway refuses to start. The in-memory store is used only when `storage.backend: memory` is set explicitly, and it loses every mapping on restart. The gateway serves plain HTTP only; in production, put TLS termination in front of it and keep it on an isolated network.
+- 200,000-mapping load test: `cd gateway && RMASK_BENCH_200K=1 go test ./internal/proxy -run TestBench200kScope -v -timeout 30m`.
 
 ## Known limitations
 
@@ -182,8 +213,12 @@ Common commands (see the `Makefile`):
 
 ## Roadmap: models and MCP
 
+- **The main line of defense is now the outbound LLM gateway**: an MCP server can only mask at tool entry points, so it cannot stop plaintext the agent obtains by reading files, running terminal commands or from context it already holds. The gateway intercepts that plaintext at the moment it would leave in an LLM request. It covers only the LLM path; other network requests the agent makes on its own (for example `curl` in a terminal) still need company egress controls. See [docs/gateway-plan.md](docs/gateway-plan.md).
+- **What comes next for the gateway**:
+  - V1: keys held in a KMS or Vault Transit, optional PG storage, OIDC and an admin API;
+  - V2: more protocols (Gemini, Bedrock, Vertex) and protocol-independent `/v1/mask` and `/v1/restore` (also bound by restore permissions).
 - **Model integration**: implement `detect.Detector`; a model only returns positions and confidence, and replacing and restoring are still done by the engine. If a detector reports an error, the whole run fails; it never degrades to "unmasked output". A model should run locally by default; if a remote or user-hosted model service is connected, that service has to be made an explicit trust boundary, and the original text should not be sent to a remote by default.
-- **MCP server**: use `rmask/core` directly (`engine` + `vault`, with `vault.StaticKey` or a custom `KeyProvider`). Additional guarantees are required: plaintext is masked before it enters the agent's context and before any LLM request; the vault is not exposed to the agent through any tool; restoring happens in a trusted execution layer (for example before writing a file or running a command) and does not return plaintext to the agent; entry points such as file reading and terminal execution also pass through the masking boundary. Not implemented in this release.
+- **MCP server**: no longer the main path. If one is built later, it can use `rmask/core` directly (`engine` + `vault`, with `vault.StaticKey` or a custom `KeyProvider`), and it still has to meet these requirements: the vault is not exposed to the agent through any tool, and restoring happens in a trusted execution layer that does not return plaintext to the agent. Not implemented in this release.
 
 ## Contributing
 

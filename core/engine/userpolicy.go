@@ -2,7 +2,9 @@ package engine
 
 import (
 	"errors"
+	"iter"
 	"regexp"
+	"slices"
 	"strings"
 
 	"rmask/core/detect"
@@ -18,16 +20,29 @@ var ErrBadPolicy = errors.New("rmask: the detection policy is not valid")
 // the per-kind actions (those are about what Rmask guesses, not what the user
 // said).
 type userDetector struct {
-	cfg *policy.Config
+	cfg      *policy.Config
+	compiled *policy.Compiled
 }
 
 func (userDetector) Name() string { return "policy" }
 
 func (u userDetector) Detect(text string) ([]detect.Finding, error) {
-	var out []detect.Finding
-	out = append(out, termFindings(text, u.cfg)...)
+	if u.compiled != nil {
+		terms, ignoreCase, wholeWord := u.compiled.Terms()
+		out := termFindings(text, terms, ignoreCase, wholeWord)
+		for r := range u.compiled.Rules() {
+			fs, err := ruleFindings(text, r.Rule(), r.FindAllStringSubmatchIndex)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, fs...)
+		}
+		return out, nil
+	}
+
+	out := termFindings(text, slices.Values(u.cfg.Terms), u.cfg.TermsIgnoreCase, u.cfg.TermsWholeWord)
 	for _, r := range u.cfg.Rules {
-		fs, err := ruleFindings(text, r)
+		fs, err := ruleFindings(text, r, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -42,18 +57,18 @@ func (u userDetector) Detect(text string) ([]detect.Finding, error) {
 // letter, digit or underscore is part of a longer word and is skipped; any
 // other neighbour counts as a boundary, so a Chinese term inside a Chinese
 // sentence (where there are no spaces) is found.
-func termFindings(text string, c *policy.Config) []detect.Finding {
+func termFindings(text string, terms iter.Seq[string], ignoreCase, wholeWord bool) []detect.Finding {
 	haystack := text
-	if c.TermsIgnoreCase {
+	if ignoreCase {
 		haystack = asciiLower(text)
 	}
 	var out []detect.Finding
-	for _, t := range c.Terms {
+	for t := range terms {
 		if len(t) < 2 || len(t) > len(text) {
 			continue
 		}
 		needle := t
-		if c.TermsIgnoreCase {
+		if ignoreCase {
 			needle = asciiLower(t)
 		}
 		for i := 0; i+len(needle) <= len(haystack); {
@@ -63,7 +78,7 @@ func termFindings(text string, c *policy.Config) []detect.Finding {
 			}
 			at := i + j
 			i = at + 1
-			if c.TermsWholeWord && !wordBounded(text, at, at+len(needle)) {
+			if wholeWord && !wordBounded(text, at, at+len(needle)) {
 				continue
 			}
 			out = append(out, detect.Finding{Start: at, End: at + len(needle), Kind: detect.KindSecret,
@@ -98,7 +113,7 @@ func isTokenByte(c byte) bool { return isAlnum(c) || c == '_' || c == '-' || c =
 // minTokenTail is how many token characters must follow a prefix.
 const minTokenTail = 4
 
-func ruleFindings(text string, r policy.Rule) ([]detect.Finding, error) {
+func ruleFindings(text string, r policy.Rule, findRegex func(string, int) [][]int) ([]detect.Finding, error) {
 	f := detect.Finding{Kind: r.Kind, Rule: r.Name, Confidence: detect.High, Detector: "custom"}
 	var out []detect.Finding
 	switch r.Match {
@@ -132,11 +147,14 @@ func ruleFindings(text string, r policy.Rule) ([]detect.Finding, error) {
 			i = end
 		}
 	case policy.MatchRegex:
-		re, err := regexp.Compile(r.Pattern)
-		if err != nil {
-			return nil, ErrBadPolicy
+		if findRegex == nil {
+			re, err := regexp.Compile(r.Pattern)
+			if err != nil {
+				return nil, ErrBadPolicy
+			}
+			findRegex = re.FindAllStringSubmatchIndex
 		}
-		for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
+		for _, m := range findRegex(text, -1) {
 			a, b := m[0], m[1]
 			if len(m) >= 4 && m[2] >= 0 && m[3] > m[2] {
 				a, b = m[2], m[3]

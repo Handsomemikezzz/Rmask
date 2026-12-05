@@ -28,10 +28,11 @@ Paste → Mask → Copy → AI Agent → Paste → Restore
 2. **交给 Agent**：把结果交给 AI Agent，Agent 只看到占位符。
 3. **还原**：把 Agent 的回复粘回来，Rmask 按占位符把原值放回去，Agent 对其他内容的修改原样保留。
 
-本期交付两部分：
+本期交付三部分：
 
-- **Rmask Core**（`core/`）：独立的 Go 模块，零第三方依赖，包含检测、脱敏、还原和加密映射库。不依赖 App、UI 或 macOS，未来的 MCP Server 可以直接引用。
-- **Rmask App**（`app/`）：macOS 独立应用（Wails v2 + React），是 Core 的第一个产品形态。
+- **Rmask Core**（`core/`）：独立的 Go 模块，零第三方依赖，包含检测、脱敏、还原和加密映射库。它不依赖 App、网关、UI 或 macOS，由下面两种形态共用。
+- **Rmask App**（`app/`）：macOS 独立应用（Wails v2 + React），面向个人，离线使用。
+- **Rmask Gateway**（`gateway/`）：面向团队内部部署的多租户出站 LLM 脱敏网关，支持 Anthropic Messages、OpenAI Chat Completions 和 OpenAI Responses。客户端把 base URL 指向网关即可接入：请求在出站前完成脱敏，模型回复按授权还原。映射按租户和用户隔离，加密后存放在 Redis 中。它与个人 App 并行演进，共用 `core/`。设计、安全模型与实现状态见 [docs/gateway-plan.md](docs/gateway-plan.md)。
 
 ## 功能
 
@@ -130,6 +131,12 @@ app/                       rmask/app（Wails v2.17）
   clipboard_darwin.go NSPasteboard，还原结果带 Concealed/Transient 标记
   devkey.go         仅 -tags rmaskdev：密钥存 Rmask-dev/dev.key + 独立 Rmask-dev 目录
   frontend/         React + TypeScript，无运行时远程资源，构建时注入严格 CSP；i18n.tsx 为中英文文案
+gateway/                   rmask/gateway（Go 1.24；依赖 go-redis、yaml.v3）
+  cmd/rmask-gateway/  进程入口：加载配置、Redis 部署预检、HTTP 服务（默认监听 127.0.0.1:8080）
+  internal/protocol/  三种协议的 Adapter：字段白名单、逻辑值解码、按块的流式还原
+  internal/proxy/     请求编排：鉴权 → 脱敏 → 原子提交 → 转发 → 还原
+  internal/store/     Redis（Lua 原子提交）与显式启用的内存存储
+  internal/known/ keys/ authn/ authz/ config/ audit/  已知值匹配器、密钥派生、身份、还原授权、配置、无明文审计
 ```
 
 **设计原则：检测器负责识别，确定性程序负责脱敏和还原。** `detect.Detector` 只返回 `Finding{Start, End, Kind, Confidence, …}`；替换、去重、占位符分配、还原全部在 `engine` 中确定性完成。未来的 Decision Model / 本地模型只需实现同一个接口，无法直接改写原文。
@@ -162,6 +169,26 @@ app/                       rmask/app（Wails v2.17）
 
 - `core`：检测语料（.env / YAML / JSON / 转义 JSON / Python / JS / Go / curl / HTTP 头 / 日志 / 中文 / PEM / XML / TOML / 连接串 / 厂商 token / 中英文个人信息，以及一组不应脱敏的样本（含时间戳、雪花 ID、订单号、IP、`git@host:repo`、`pkg@版本`）：git SHA、sha256、UUID、版本号、`max_tokens`、占位示例等），每例都校验往返还原逐字节一致；重复值、跨文本已知值、忽略/手动、建议、已有占位符、占位符唯一性、检测器失败、越界结果、映射不一致触发安全检查、重叠合并、还原容错与问题报告、库加密/重开/错误密钥/保留策略/删除/清空/写失败回滚。`FuzzRoundTrip` 约 50 万次执行无失败。
 - 打包后的 App（真实 Keychain）：脱敏复制 → 完全退出 → 重新启动 → 粘贴修改过字段名并新增行的回复 → 7 个占位符全部还原，与预期逐字节一致；`vault.bin` 中搜不到任何原值、占位符或字段名；还原后的剪贴板带 Concealed 标记，60 秒后被清空；运行中进程无任何网络 socket。
+- `gateway`（本机，Redis 8.0.1）：`make test-gateway`（`go test -race`，9 个包）通过。覆盖的内容包括：
+  - 三种协议的 mock 上游往返（流式和非流式）；
+  - 逻辑值一致与双层转义；
+  - 块级工具授权，包括 `response.failed` / `response.incomplete` 的收尾副本；
+  - Responses 续接归属；
+  - 6 个网关实例共享同一个 Redis 作用域时收敛为同一个映射；
+  - 单请求复用 640 个历史值；
+  - 长流式请求期间 lease 防止映射被淘汰；
+  - 应答丢失注入与 Redis 进程重启；
+  - 审计与存储中不含明文。
+
+  `FuzzStreamRestore` 运行 10 秒，`FuzzRoundTrip` 运行 15 秒，均无失败。
+
+  20 万条映射的作用域实测（同机 unix socket，进程内计时）：
+  - 冷缓存首请求 1.18–1.40 秒；
+  - 热缓存只复用的请求 p50 2.31 ms、p95 4.32 ms、p99 6.54 ms；
+  - 4 个租户并发 759 请求/秒，p99 82.32 ms。
+
+  完整数据见 [docs/gateway-plan.md §8.3](docs/gateway-plan.md#83-本机实测20-万条作用域真实-redis-8)。
+- **网关尚未验证**：用真实 Anthropic / OpenAI SDK 回放（`TestSDKReplay` 默认跳过）、extended thinking 的逐模型兼容性、Redis 主从切换故障注入、8192 复用上限压测。
 
 ## 开发
 
@@ -174,6 +201,10 @@ app/                       rmask/app（Wails v2.17）
 - `make fuzz`：脱敏/还原往返模糊测试 60 秒。
 - `make dev`：见上。
 - `make app`：先跑 `make test`，再构建 universal `Rmask.app`。
+- `make test-gateway`：网关测试（`go test -race`），Redis 相关测试需要本机有 ≥ 7.4 的 `redis-server`；`make test` 不包含网关。
+- `make fuzz-stream`：有界流式还原模糊测试 60 秒。
+- `make gateway`：构建 `gateway/build/rmask-gateway`。运行时 Redis 必须 ≥ 7.4，并配置 `maxmemory-policy noeviction` 和 `appendonly yes`，否则网关拒绝启动；只有显式配置 `storage.backend: memory` 才会使用内存存储，重启后映射全部丢失。网关只提供明文 HTTP，生产环境需要在前面部署 TLS 终止，并隔离网段。
+- 20 万条压测：`cd gateway && RMASK_BENCH_200K=1 go test ./internal/proxy -run TestBench200kScope -v -timeout 30m`。
 
 ## 已知限制
 
@@ -185,8 +216,12 @@ app/                       rmask/app（Wails v2.17）
 
 ## 未来：模型与 MCP
 
-- **模型接入**：实现 `detect.Detector` 即可；模型只返回位置与置信度，替换与还原仍由 engine 完成。检测器报错时整体失败，不会降级为「未脱敏输出」。模型应默认在本地运行；若接入远程/用户自建模型服务，需要明确该服务是可信边界，且不应把原文默认发往远程。
-- **MCP Server**：直接引用 `rmask/core`（`engine` + `vault`，`vault.StaticKey` 或自定义 `KeyProvider`）。需要额外保证：明文在进入 Agent 上下文和 LLM 请求前完成脱敏；映射库不通过任何工具暴露给 Agent；还原在可信执行层完成（例如写文件、执行命令前），不把明文返回给 Agent；文件读取、终端执行等入口同样经过脱敏边界。本期未实现。
+- **主防线已转向出站 LLM 网关**：MCP Server 只能在工具入口脱敏，挡不住 Agent 通过读文件、执行终端命令或已有上下文拿到的明文。网关在明文随 LLM 请求出站的那一刻统一拦截。网关只负责 LLM 这一个出口，Agent 自己发起的其他网络请求（例如终端里的 `curl`）仍需要公司出站策略来管控。详见 [docs/gateway-plan.md](docs/gateway-plan.md)。
+- **网关后续演进**：
+  - V1：KMS 或 Vault Transit 托管密钥、可选的 PG 存储、OIDC 与管理 API；
+  - V2：Gemini / Bedrock / Vertex 等更多协议，以及与协议无关的 `/v1/mask` 和 `/v1/restore`（同样受还原权限约束）。
+- **模型接入**：实现 `detect.Detector` 即可；模型只返回位置与置信度，替换与还原仍由 engine 完成。检测器报错时整体失败，不会降级为「未脱敏输出」。模型应默认在本地运行；若接入远程或用户自建的模型服务，需要明确该服务是可信边界，且不应把原文默认发往远程。
+- **MCP Server**：不再作为主路径。如果以后要做，可以直接引用 `rmask/core`（`engine` + `vault`，使用 `vault.StaticKey` 或自定义 `KeyProvider`），并且仍需满足以下要求：映射库不通过任何工具暴露给 Agent；还原在可信执行层完成，不把明文返回给 Agent。本期未实现。
 
 ## 贡献
 

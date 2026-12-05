@@ -191,6 +191,10 @@ var (
 
 // Validate checks the policy and returns the first problem found.
 func (c Config) Validate() error {
+	return c.validate(nil)
+}
+
+func (c Config) validate(keepRegex func(int, *regexp.Regexp)) error {
 	kinds := make([]string, 0, len(c.Kinds))
 	for k := range c.Kinds {
 		kinds = append(kinds, k)
@@ -246,6 +250,9 @@ func (c Config) Validate() error {
 			}
 			if re.MatchString("") {
 				return fmt.Errorf("rule %d: pattern matches empty text", n)
+			}
+			if keepRegex != nil {
+				keepRegex(i, re)
 			}
 		default:
 			return fmt.Errorf("rule %d: unknown match type", n)
