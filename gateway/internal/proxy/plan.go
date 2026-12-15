@@ -202,10 +202,17 @@ func decrypt(ring *keys.TenantKeys, scope store.Scope, key keys.Key, r store.Rec
 // last commit (including tombstones invisible to Get) are skipped on retry.
 // rows holds every mapping the request uses (loaded or new), so the response
 // can restore them without copies from the commit result.
+//
+// extra are ids the sent-text memo refers to (sent.go). They are loaded into
+// the overlay and memoRows only, when they fit within MaxReused; a missing,
+// unreadable or conflicting one is left out, and the nodes that refer to it
+// are masked as new text. None is committed unless a replay uses it (adopt).
 func (h *Handler) stage(ctx context.Context, scope store.Scope, ring *keys.TenantKeys, p *requestPlan,
-	input string, skip map[string]bool) (*overlay, store.CommitRequest, map[string]store.Record, error) {
+	input string, skip map[string]bool, extra []string) (*overlay, store.CommitRequest, map[string]store.Record,
+	map[string]store.Record, error) {
 	r := store.CommitRequest{LeaseTTL: h.leaseTTL}
 	rows := make(map[string]store.Record)
+	memoRows := make(map[string]store.Record)
 	view := newOverlay()
 	order := sortedKeys(p.values)
 	indexKey := ring.ScopeIndexHMACKey(scope.ID)
@@ -220,7 +227,7 @@ func (h *Handler) stage(ctx context.Context, scope store.Scope, ring *keys.Tenan
 	for start := 0; start < len(indices); start += storePage {
 		cold, err := h.db.GetByValueIndex(ctx, scope, indices[start:min(len(indices), start+storePage)])
 		if err != nil {
-			return nil, r, nil, err
+			return nil, r, nil, nil, err
 		}
 		for _, id := range cold {
 			ids[id] = true
@@ -230,26 +237,49 @@ func (h *Handler) stage(ctx context.Context, scope store.Scope, ring *keys.Tenan
 	for start := 0; start < len(wanted); start += storePage {
 		loaded, err := h.db.Get(ctx, scope, wanted[start:min(len(wanted), start+storePage)])
 		if err != nil {
-			return nil, r, nil, err
+			return nil, r, nil, nil, err
 		}
 		for _, id := range sortedKeys(loaded) {
 			row := loaded[id]
 			v, err := decrypt(ring, scope, indexKey, row)
 			if err != nil || !view.insert(id, row.Placeholder(), v) {
-				return nil, r, nil, store.ErrUnavailable
+				return nil, r, nil, nil, store.ErrUnavailable
 			}
 			rows[id] = row
 			r.Reused = append(r.Reused, id)
 		}
 	}
 	if len(r.Reused) > store.MaxReused {
-		return nil, r, nil, errLarge
+		return nil, r, nil, nil, errLarge
+	}
+	var memo []string
+	for _, id := range extra {
+		if _, ok := rows[id]; !ok {
+			memo = append(memo, id)
+		}
+	}
+	if len(r.Reused)+len(memo) <= store.MaxReused {
+		for start := 0; start < len(memo); start += storePage {
+			loaded, err := h.db.Get(ctx, scope, memo[start:min(len(memo), start+storePage)])
+			if err != nil {
+				break // the memo is optional: its nodes are masked as new text
+			}
+			for _, id := range sortedKeys(loaded) {
+				row := loaded[id]
+				ids[id] = true // taken in this scope either way: never derived for a new value
+				v, err := decrypt(ring, scope, indexKey, row)
+				if err != nil || !view.insert(id, row.Placeholder(), v) {
+					continue
+				}
+				memoRows[id] = row
+			}
+		}
 	}
 	for _, plan := range p.plans {
 		for _, span := range plan.Spans() {
 			if span.Selected && span.KnownID != "" {
 				if id, ok := view.PlaceholderByID(span.KnownID); !ok || view.value[span.Value] != id {
-					return nil, r, nil, store.ErrMissing
+					return nil, r, nil, nil, store.ErrMissing
 				}
 			}
 		}
@@ -260,10 +290,10 @@ func (h *Handler) stage(ctx context.Context, scope store.Scope, ring *keys.Tenan
 			continue
 		}
 		if len(r.New) >= maxNew {
-			return nil, r, nil, errLarge
+			return nil, r, nil, nil, errLarge
 		}
 		if limit := h.config.Store.MaxValueBytes; limit > 0 && len(v) > limit {
-			return nil, r, nil, errLarge
+			return nil, r, nil, nil, errLarge
 		}
 		kind := p.values[v].kind
 		if !engine.ValidKind(kind) {
@@ -273,7 +303,7 @@ func (h *Handler) stage(ctx context.Context, scope store.Scope, ring *keys.Tenan
 		for step := range idAttempts {
 			id, err := keys.DeriveID(idKey, kind, v, uint32(step))
 			if err != nil && !errors.Is(err, keys.ErrInvalidID) {
-				return nil, r, nil, store.ErrUnavailable
+				return nil, r, nil, nil, store.ErrUnavailable
 			}
 			if err != nil || skip[id] || ids[id] || view.id[id] != "" || strings.Contains(input, id) {
 				continue
@@ -282,24 +312,40 @@ func (h *Handler) stage(ctx context.Context, scope store.Scope, ring *keys.Tenan
 			break
 		}
 		if pick == "" {
-			return nil, r, nil, store.ErrConflict
+			return nil, r, nil, nil, store.ErrConflict
 		}
 		placeholder := engine.Format(kind, pick)
 		ciphertext, err := ring.Encrypt(scope.ID, placeholder, kind, v)
 		if err != nil || !view.insert(pick, placeholder, v) {
-			return nil, r, nil, store.ErrUnavailable
+			return nil, r, nil, nil, store.ErrUnavailable
 		}
 		rec := store.Record{ID: pick, Kind: kind, BlindIndex: indices[i], Encrypted: ciphertext}
 		rows[pick] = rec
 		r.New = append(r.New, rec)
 	}
-	return view, r, rows, nil
+	return view, r, rows, memoRows, nil
 }
 
-func render(a protocol.Adapter, r *protocol.Request, p *requestPlan, o *overlay, limit int) ([]byte, error) {
+// render masks every node. A node the sent-text memo remembers, and whose
+// record still holds, is sent as it was sent before (sent.go); every other
+// node is rendered from its plan and remembered for next time.
+func render(a protocol.Adapter, r *protocol.Request, p *requestPlan, o *overlay, limit int, memo *sentState) ([]byte, error) {
 	remaining := limit
+	memo.begin(len(r.Nodes))
 	for i, plan := range p.plans {
-		projected := len(r.Nodes[i].Value)
+		input := r.Nodes[i].Value
+		if out, ok := memo.replay(i, input, o); ok {
+			remaining -= max(0, len(out)-len(input))
+			if remaining < 0 || len(out) > limit {
+				return nil, errLarge
+			}
+			memo.replayed[i] = true
+			r.Nodes[i].Value = out
+			continue
+		} else if memo != nil && memo.found[i] != nil {
+			memo.fellBack++
+		}
+		projected := len(input)
 		for _, span := range plan.Spans() {
 			if span.Selected {
 				placeholder, ok := o.PlaceholderFor(span.Value)
@@ -309,7 +355,7 @@ func render(a protocol.Adapter, r *protocol.Request, p *requestPlan, o *overlay,
 				projected += len(placeholder) - len(span.Value)
 			}
 		}
-		remaining -= max(0, projected-len(r.Nodes[i].Value))
+		remaining -= max(0, projected-len(input))
 		if remaining < 0 || projected > limit {
 			return nil, errLarge
 		}
@@ -320,6 +366,7 @@ func render(a protocol.Adapter, r *protocol.Request, p *requestPlan, o *overlay,
 		for _, value := range res.Check.ForceKnown {
 			p.forced[value] = true
 		}
+		memo.remember(i, input, res.Output, plan, o)
 		r.Nodes[i].Value = res.Output
 	}
 	body, err := a.EncodeRequest(r)
@@ -332,7 +379,13 @@ func render(a protocol.Adapter, r *protocol.Request, p *requestPlan, o *overlay,
 	return body, nil
 }
 
-func verify(a protocol.Adapter, r *protocol.Request, p *requestPlan, o *overlay, original []string, body []byte) error {
+// verify re-decodes the body and checks every node. A replayed node gets the
+// restore round trip and must equal its recorded output; the residual checks
+// (selected and ForceKnown values) are waived only there, because its whole
+// text went to this upstream in exactly this form before. Every other node,
+// including any new text, is checked against all selected values as usual.
+func verify(a protocol.Adapter, r *protocol.Request, p *requestPlan, o *overlay, original []string, body []byte,
+	memo *sentState) error {
 	decoded, err := a.DecodeRequest(body)
 	if err != nil || len(decoded.Unknown) != 0 || len(decoded.Nodes) != len(r.Nodes) || !r.VerifyPseudonym(decoded) ||
 		!slices.Equal(decoded.Refs, r.Refs) || !slices.Equal(decoded.Media, r.Media) {
@@ -347,9 +400,16 @@ func verify(a protocol.Adapter, r *protocol.Request, p *requestPlan, o *overlay,
 	check := engine.VerifyOptions{Selected: selected, ForceKnown: sortedKeys(p.forced)}
 	for i, n := range decoded.Nodes {
 		expected := r.Nodes[i]
+		nodeCheck := check
+		if memo != nil && memo.replayed[i] {
+			if !expected.Writable || !memo.matches(i, n.Value) {
+				return engine.ErrUnsafe
+			}
+			nodeCheck = engine.VerifyOptions{}
+		}
 		if n.Value != expected.Value || n.Path != expected.Path || n.KeyName != expected.KeyName ||
 			n.JSONType != expected.JSONType || n.Writable != expected.Writable || n.ScanOnly != expected.ScanOnly ||
-			engine.VerifyRendered(original[i], n.Value, o, check) != nil {
+			engine.VerifyRendered(original[i], n.Value, o, nodeCheck) != nil {
 			return engine.ErrUnsafe
 		}
 	}
@@ -362,10 +422,15 @@ type maskResult struct {
 	commit  store.CommitResult
 	rows    map[string]store.Record
 	hits    map[string]int
+	// sentReplayed counts nodes sent again as remembered; sentFallback counts
+	// remembered nodes whose record no longer held and were masked as new.
+	sentReplayed, sentFallback int
+	// sent is written to the memo once the upstream answers 2xx.
+	sent *sentState
 }
 
-func (h *Handler) mask(ctx context.Context, t config.Tenant, scope store.Scope, a protocol.Adapter, r *protocol.Request) (
-	maskResult, error) {
+func (h *Handler) mask(ctx context.Context, t config.Tenant, scope store.Scope, target *sentTarget, a protocol.Adapter,
+	r *protocol.Request) (maskResult, error) {
 	var none maskResult
 	if len(r.Nodes) > maxNodes {
 		return none, errLarge
@@ -385,6 +450,7 @@ func (h *Handler) mask(ctx context.Context, t config.Tenant, scope store.Scope, 
 		return none, store.ErrUnavailable
 	}
 	skip := make(map[string]bool)
+	memo := h.sentLookup(ctx, t.Keys, scope, target, r)
 	for range commitAttempts {
 		for i, v := range original {
 			r.Nodes[i].Value = v
@@ -400,7 +466,7 @@ func (h *Handler) mask(ctx context.Context, t config.Tenant, scope store.Scope, 
 		if err != nil {
 			return none, err
 		}
-		view, req, rows, err := h.stage(ctx, scope, t.Keys, p, input.String(), skip)
+		view, req, rows, memoRows, err := h.stage(ctx, scope, t.Keys, p, input.String(), skip, memo.memoIDs())
 		if errors.Is(err, store.ErrMissing) || errors.Is(err, store.ErrEpoch) {
 			continue
 		}
@@ -411,7 +477,11 @@ func (h *Handler) mask(ctx context.Context, t config.Tenant, scope store.Scope, 
 		// No upstream I/O until both commit confirmation and semantic
 		// verification succeed. Render before commit to avoid storing a
 		// request that exceeds its output budget.
-		body, err := render(a, r, p, view, t.Limits.OutputBytes)
+		body, err := render(a, r, p, view, t.Limits.OutputBytes, memo)
+		if err != nil {
+			return none, err
+		}
+		memoUsed, err := memo.adopt(&req, rows, memoRows)
 		if err != nil {
 			return none, err
 		}
@@ -421,6 +491,16 @@ func (h *Handler) mask(ctx context.Context, t config.Tenant, scope store.Scope, 
 			// A request that uses no mapping writes nothing: no lease, no
 			// idempotency record and no change-log entry.
 			result, err = h.commit(ctx, scope, req)
+			if memoUsed > 0 && err != nil && !errors.Is(err, store.ErrUnavailable) {
+				// The memo is optional and its ids may be why the commit
+				// failed (gone, rebound, pinning a full scope): retry
+				// without it, masking those nodes as new text.
+				memo.disabled = true
+				for _, id := range result.ConflictingIDs {
+					skip[id] = true
+				}
+				continue
+			}
 			if errors.Is(err, store.ErrConflict) {
 				for _, id := range result.ConflictingIDs {
 					skip[id] = true
@@ -434,19 +514,42 @@ func (h *Handler) mask(ctx context.Context, t config.Tenant, scope store.Scope, 
 				return none, err
 			}
 			if !confirmed(result, req, rows) {
-				return maskResult{commit: result}, store.ErrUnavailable
+				if memoUsed == 0 {
+					return maskResult{commit: result}, store.ErrUnavailable
+				}
+				// A memo id may have been rebound between Get and Commit.
+				// Drop this commit's lease and retry without the memo under
+				// a new idempotency key (the old key answers with this
+				// result).
+				h.release(scope, result.LeaseID)
+				if _, err := rand.Read(idem[:]); err != nil {
+					return none, store.ErrUnavailable
+				}
+				memo.disabled = true
+				continue
 			}
 		}
-		if err := verify(a, r, p, view, original, body); err != nil {
+		if err := verify(a, r, p, view, original, body, memo); err != nil {
 			return maskResult{commit: result}, err
 		}
 		hits := make(map[string]int)
-		for _, plan := range p.plans {
+		count := func(placeholder string) {
+			hits[placeholder[len(engine.Prefix):strings.LastIndexByte(placeholder, '_')]]++
+		}
+		replayed := 0
+		for i, plan := range p.plans {
+			if memo != nil && memo.replayed[i] {
+				replayed++
+				for _, place := range memo.found[i].places {
+					placeholder, _ := view.PlaceholderByID(place.id)
+					count(placeholder)
+				}
+				continue
+			}
 			for _, span := range plan.Spans() {
 				if span.Selected {
 					placeholder, _ := view.PlaceholderFor(span.Value)
-					kind := placeholder[len(engine.Prefix):strings.LastIndexByte(placeholder, '_')]
-					hits[kind]++
+					count(placeholder)
 				}
 			}
 		}
@@ -461,7 +564,11 @@ func (h *Handler) mask(ctx context.Context, t config.Tenant, scope store.Scope, 
 				return maskResult{commit: result}, store.ErrUnavailable
 			}
 		}
-		return maskResult{body: body, commit: result, rows: rows, hits: hits}, nil
+		out := maskResult{body: body, commit: result, rows: rows, hits: hits, sentReplayed: replayed, sent: memo}
+		if memo != nil {
+			out.sentFallback = memo.fellBack
+		}
+		return out, nil
 	}
 	return none, store.ErrConflict
 }

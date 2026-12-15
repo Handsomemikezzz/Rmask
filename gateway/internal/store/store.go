@@ -124,6 +124,7 @@ type Options struct {
 	Tenants       map[string]Retention
 	ChangeLimit   int
 	MaxValueBytes int
+	Sent          SentOptions
 }
 
 func DefaultRetention() Retention {
@@ -131,6 +132,7 @@ func DefaultRetention() Retention {
 }
 func (o Options) normalized() Options {
 	o.Default = withDefaults(o.Default, DefaultRetention())
+	o.Sent = o.Sent.normalized()
 	if o.ChangeLimit <= 0 {
 		o.ChangeLimit = 1024
 	}

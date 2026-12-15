@@ -95,6 +95,15 @@ type knownFile struct {
 	LoadTimeout    time.Duration `yaml:"load_timeout"`
 	ResyncInterval time.Duration `yaml:"resync_interval"`
 }
+
+// sentFile configures the sent-text memo (gateway-plan §8.2). Omitted fields
+// take store.DefaultSentOptions; enabled defaults to true.
+type sentFile struct {
+	Enabled    *bool         `yaml:"enabled"`
+	MaxEntries int           `yaml:"max_entries"`
+	MaxBytes   int64         `yaml:"max_bytes"`
+	TTL        time.Duration `yaml:"ttl"`
+}
 type routeFile struct {
 	ID            string `yaml:"id"`
 	URL           string `yaml:"url"`
@@ -135,6 +144,7 @@ type fileConfig struct {
 	} `yaml:"storage"`
 	Redis   *redisFile   `yaml:"redis"`
 	Known   knownFile    `yaml:"known"`
+	Sent    sentFile     `yaml:"sent"`
 	Tenants []tenantFile `yaml:"tenants"`
 }
 
@@ -146,10 +156,13 @@ const (
 )
 
 type Upstream struct {
-	ID         string
-	URL        string
-	Protocol   string
-	credential string
+	ID       string
+	URL      string
+	Protocol string
+	// CredentialEnv names the environment variable holding the credential;
+	// it identifies the account without exposing the credential.
+	CredentialEnv string
+	credential    string
 }
 
 func (u Upstream) Credential() string { return u.credential }
@@ -225,8 +238,12 @@ func Load(ctx context.Context, in io.Reader) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	sent, err := sentConfig(spec.Sent)
+	if err != nil {
+		return nil, err
+	}
 	cfg := &Config{Listen: spec.Listen, Backend: spec.Storage.Backend, Redis: redisOptions, Known: k, Tenants: make(map[string]Tenant),
-		Store: store.Options{Tenants: make(map[string]store.Retention), MaxValueBytes: k.MaxValueBytes}}
+		Store: store.Options{Tenants: make(map[string]store.Retention), MaxValueBytes: k.MaxValueBytes, Sent: sent}}
 	var credentials []authn.Credential
 	for _, src := range spec.Tenants {
 		if !authn.ValidLabel(src.ID) || len(src.VirtualKeys) == 0 || len(src.Upstreams) == 0 {
@@ -332,7 +349,8 @@ func loadTenant(ctx context.Context, p keys.KeyProvider, src tenantFile) (Tenant
 			return Tenant{}, ErrConfig
 		}
 		protocols[r.Protocol] = true
-		t.Upstreams[r.ID] = Upstream{ID: r.ID, URL: u.String(), Protocol: r.Protocol, credential: credential}
+		t.Upstreams[r.ID] = Upstream{ID: r.ID, URL: u.String(), Protocol: r.Protocol, CredentialEnv: r.CredentialEnv,
+			credential: credential}
 	}
 	return t, nil
 }
@@ -451,6 +469,37 @@ func knownConfig(k knownFile) (known.Options, error) {
 	}
 	if k.ResyncInterval > 0 {
 		o.ResyncInterval = k.ResyncInterval
+	}
+	return o, nil
+}
+
+// Bounds for the sent-text memo: a scope must hold at least a few full-size
+// entries per generation; the upper bounds keep one scope's memo from
+// dominating Redis.
+const (
+	minSentBytes   = 2 * 4 * (store.SentKeyLen + store.MaxSentValue)
+	maxSentBytes   = 1 << 30
+	maxSentEntries = 1 << 22
+)
+
+func sentConfig(f sentFile) (store.SentOptions, error) {
+	o := store.DefaultSentOptions()
+	if f.MaxEntries < 0 || f.MaxEntries == 1 || f.MaxEntries > maxSentEntries || f.MaxBytes < 0 ||
+		f.MaxBytes > 0 && (f.MaxBytes < minSentBytes || f.MaxBytes > maxSentBytes) || f.TTL < 0 ||
+		f.TTL > 0 && f.TTL < time.Second {
+		return store.SentOptions{}, ErrConfig
+	}
+	if f.Enabled != nil && !*f.Enabled {
+		o.Disabled = true
+	}
+	if f.MaxEntries > 0 {
+		o.MaxEntries = f.MaxEntries
+	}
+	if f.MaxBytes > 0 {
+		o.MaxBytes = f.MaxBytes
+	}
+	if f.TTL > 0 {
+		o.TTL = f.TTL
 	}
 	return o, nil
 }

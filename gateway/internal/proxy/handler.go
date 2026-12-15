@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"rmask/core/engine"
@@ -31,8 +32,11 @@ var (
 )
 
 type Options struct {
-	Config        *config.Config
-	Store         store.Store
+	Config *config.Config
+	Store  store.Store
+	// Sent holds the sent-text memo. When nil, Store is used if it implements
+	// store.SentStore; config sent.enabled: false turns the memo off.
+	Sent          store.SentStore
 	Known         *known.Cache
 	Authenticator *authn.Authenticator
 	Audit         *audit.Logger
@@ -44,11 +48,13 @@ type Options struct {
 type tenantRoute struct {
 	url      *url.URL
 	upstream config.Upstream
+	memo     string // routeIdentity, for the sent-text memo
 }
 
 type Handler struct {
 	config                 *config.Config
 	db                     store.Store
+	sent                   store.SentStore
 	known                  *known.Cache
 	auth                   *authn.Authenticator
 	audit                  *audit.Logger
@@ -57,6 +63,8 @@ type Handler struct {
 	slots                  map[string]chan struct{}
 	routes                 map[string]map[string]tenantRoute
 	markers                chan struct{}
+	sentWrites             chan struct{}  // bounds background memo writes
+	sentWG                 sync.WaitGroup // tracks them (tests wait on it)
 	leaseTTL, storeTimeout time.Duration
 }
 
@@ -72,6 +80,9 @@ func New(o Options) (*Handler, error) {
 	}
 	if o.Known == nil {
 		o.Known = known.New(o.Store, o.Config.Known)
+	}
+	if o.Sent == nil {
+		o.Sent, _ = o.Store.(store.SentStore)
 	}
 	if o.Audit == nil {
 		o.Audit = audit.New(nil)
@@ -92,9 +103,9 @@ func New(o Options) (*Handler, error) {
 	if o.StoreTimeout <= 0 {
 		o.StoreTimeout = 5 * time.Second
 	}
-	h := &Handler{config: o.Config, db: o.Store, known: o.Known, auth: o.Authenticator, audit: o.Audit, client: &client,
+	h := &Handler{config: o.Config, db: o.Store, sent: o.Sent, known: o.Known, auth: o.Authenticator, audit: o.Audit, client: &client,
 		adapters: protocol.Adapters(), slots: make(map[string]chan struct{}), routes: make(map[string]map[string]tenantRoute),
-		markers: make(chan struct{}, 32), leaseTTL: o.LeaseTTL, storeTimeout: o.StoreTimeout}
+		markers: make(chan struct{}, 32), sentWrites: make(chan struct{}, 64), leaseTTL: o.LeaseTTL, storeTimeout: o.StoreTimeout}
 	for name, t := range o.Config.Tenants {
 		if t.Limits.Concurrency <= 0 || t.Restore == nil || t.Policy == nil {
 			return nil, ErrOptions
@@ -106,7 +117,7 @@ func New(o Options) (*Handler, error) {
 			if err != nil || u.Host == "" || h.routes[name][route.Protocol].url != nil {
 				return nil, ErrOptions
 			}
-			h.routes[name][route.Protocol] = tenantRoute{u, route}
+			h.routes[name][route.Protocol] = tenantRoute{u, route, routeIdentity(u, route)}
 		}
 	}
 	return h, nil
@@ -278,7 +289,12 @@ func (h *Handler) handle(w *responseWriter, r *http.Request, event *audit.Event)
 	}
 	event.ScopeID = scope.ID
 	request.SetPseudonym(keys.MetadataPseudonym(t.Keys.TenantScopeHMACKey(), "", scope.ID))
-	m, err := h.mask(ctx, t, scope, a, request)
+	// The memo lives with the principal, not the (client-chosen) session.
+	var target *sentTarget
+	if container, err := authn.ComputeScopeID(t.Keys.TenantScopeHMACKey(), principal.PrincipalID, ""); err == nil {
+		target = &sentTarget{container: store.Scope{Tenant: principal.Tenant, ID: container}, route: route.memo}
+	}
+	m, err := h.mask(ctx, t, scope, target, a, request)
 	if m.commit.LeaseID != "" {
 		defer h.release(scope, m.commit.LeaseID)
 	}
@@ -300,6 +316,7 @@ func (h *Handler) handle(w *responseWriter, r *http.Request, event *audit.Event)
 		return
 	}
 	event.Hits = m.hits
+	event.SentReplayed, event.SentFallback = m.sentReplayed, m.sentFallback
 	m.headers = control
 	h.forward(w, ctx, t, scope, route, a, endpoint, principal, m, event)
 }

@@ -55,12 +55,17 @@ type MemoryStore struct {
 	opts   Options
 	scopes map[Scope]*memoryScope
 	owners map[[2]string]memoryOwner
+	sent   map[Scope]*memorySent
 }
 
-var _ Store = (*MemoryStore)(nil)
+var (
+	_ Store     = (*MemoryStore)(nil)
+	_ SentStore = (*MemoryStore)(nil)
+)
 
 func NewMemory(o Options) *MemoryStore {
-	return &MemoryStore{opts: o.normalized(), scopes: make(map[Scope]*memoryScope), owners: make(map[[2]string]memoryOwner)}
+	return &MemoryStore{opts: o.normalized(), scopes: make(map[Scope]*memoryScope), owners: make(map[[2]string]memoryOwner),
+		sent: make(map[Scope]*memorySent)}
 }
 func (s *memoryScope) live(now int64) bool { return s != nil && s.expires > now }
 

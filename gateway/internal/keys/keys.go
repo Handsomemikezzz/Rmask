@@ -217,6 +217,28 @@ func (t *TenantKeys) ScopeIndexHMACKey(scope string) Key {
 }
 func (t *TenantKeys) TenantRespHMACKey() Key { return derive(t.root, "rmask-gw-response-v1", t.tenant) }
 
+// ScopeSentHMACKey keys the sent-text memo of one scope (gateway-plan §8.2).
+// It is separate from the blind-index key so a memo key can never be compared
+// with a mapping's index.
+func (t *TenantKeys) ScopeSentHMACKey(scope string) Key {
+	return derive(t.root, "rmask-gw-sent-v1", t.tenant, scope)
+}
+
+// SentTextKey names one text in the sent-text memo: the upstream route, the
+// node's key name and its decoded logical value, under the scope's sent key.
+// Only the first 16 bytes are kept; they separate texts as well as 32 do.
+func SentTextKey(k Key, route, keyName, value string) string {
+	h := digest(k, EncodeLengthPrefixed("sent-text", route, keyName, value))
+	return hex.EncodeToString(h[:16])
+}
+
+// SentOutputDigest is the keyed digest of the masked text sent for one node,
+// so a replay can prove it sends the same text again.
+func SentOutputDigest(k Key, output string) [16]byte {
+	h := digest(k, EncodeLengthPrefixed("sent-output", output))
+	return [16]byte(h[:16])
+}
+
 func digest(k Key, value []byte) [32]byte {
 	h := hmac.New(sha256.New, k[:])
 	_, _ = h.Write(value)

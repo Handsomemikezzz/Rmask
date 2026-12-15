@@ -18,11 +18,11 @@
 | `app/frontend` | 展示与交互；通过 [api.ts](../app/frontend/src/api.ts) 调 `window.go.main.App` | 不持有任何映射或还原值的权威副本 |
 | `gateway/cmd/rmask-gateway` | 加载配置；选择存储后端（默认 Redis，Ping 后执行 `ValidateRedis` 预检）；启动 HTTP 服务，默认监听 `127.0.0.1:8080`，服务器错误日志丢弃（[main.go](../gateway/cmd/rmask-gateway/main.go)） | TLS 终止（由前置反向代理负责） |
 | `gateway/internal/protocol` | Anthropic Messages / OpenAI Chat / OpenAI Responses 三个 Adapter：端点与字段白名单、外层与内层 JSON 解码为逻辑值、按块的响应状态机、有界流式还原、tool 参数缓冲与双层转义、中止帧 | 存储、鉴权 |
-| `gateway/internal/proxy` | 请求编排：鉴权 → 解码 → 两阶段计划 → 准备映射 → 渲染 → 原子提交 → 复检 → 转发；响应还原、lease 续期与释放、上游错误包装、控制头白名单（[handler.go](../gateway/internal/proxy/handler.go)、[plan.go](../gateway/internal/proxy/plan.go)、[response.go](../gateway/internal/proxy/response.go)） | 检测与替换逻辑（来自 `core`） |
+| `gateway/internal/proxy` | 请求编排：鉴权 → 解码 → 两阶段计划 → 准备映射 → 渲染（命中已发送文本记录的节点按记录重发，[sent.go](../gateway/internal/proxy/sent.go)）→ 原子提交 → 复检 → 转发 → 上游 2xx 后后台写记录；响应还原、lease 续期与释放、上游错误包装、控制头白名单（[handler.go](../gateway/internal/proxy/handler.go)、[plan.go](../gateway/internal/proxy/plan.go)、[response.go](../gateway/internal/proxy/response.go)） | 检测与替换逻辑（来自 `core`） |
 | `gateway/internal/authn` / `authz` | 虚拟 Key 鉴权得到 `Principal`，计算作用域 ID；还原授权规则；Responses 续接归属校验（[continuation.go](../gateway/internal/authz/continuation.go)） | 信任请求体里自报的 tenant |
 | `gateway/internal/config` | 读取 YAML/JSON 静态配置，拒绝未知字段；`storage.backend`；租户策略编译，凭据类不可降级；上限与保留期 | — |
 | `gateway/internal/keys` | 本地 KEK 解包租户根密钥和 DEK；用 HKDF 派生作用域 DEK 与各用途的 HMAC 密钥；AES-GCM 记录加密（AAD 绑定 tenant、scope、placeholder）；确定性 ID 派生 | KMS（Phase 1） |
-| `gateway/internal/store` | 作用域映射的唯一权威：Redis 实现（[redis.go](../gateway/internal/store/redis.go) + [scope.lua](../gateway/internal/store/scope.lua)）和显式启用的内存实现；原子提交、lease、墓碑、变更日志、已还原标记、续接归属、`ValidateRedis` | 明文 |
+| `gateway/internal/store` | 作用域映射的唯一权威：Redis 实现（[redis.go](../gateway/internal/store/redis.go) + [scope.lua](../gateway/internal/store/scope.lua)）和显式启用的内存实现；原子提交、lease、墓碑、变更日志、已还原标记、续接归属、`ValidateRedis`；已发送文本记录 `SentStore`（[sent.go](../gateway/internal/store/sent.go)，两代、有界、带 TTL） | 明文 |
 | `gateway/internal/known` | 按作用域版本构建的 Known 匹配器（不可变基座 + 有界增量层，单飞加载，有内存配额，滚动哈希带密钥） | 常驻明文；权威状态 |
 | `gateway/internal/audit` | 不含明文的审计 JSON（模型名、MIME、Kind 都按白名单规范化） | 记录请求体、原值或 hint |
 
@@ -50,6 +50,7 @@
 | 续接归属 | 响应处理时调用 `PutResponseOwner` | Redis `rmask:owner:{tenant:index}:binding` | 在含 `response_id` 的首个事件发给客户端之前写入 |
 | 租户配置快照（策略、还原规则、上游路由、上限） | 进程启动时的 `config.Load` | 进程内存，不可变 | 修改配置需要重启 |
 | Known 匹配器 | `known.Cache` | 进程内存 | 派生状态，不是权威状态；以 Redis 中的 `version` 为准 |
+| 已发送文本记录 | `proxy` 在上游 2xx 应答之后后台调用 `PutSent` | Redis `rmask:sent:{tenant:principal_container}:cur` / `:old`，每个 tenant + principal 一个容器（内存后端为进程内存） | 只存带密钥的哈希、位置和占位符 id；记录名由含会话的作用域密钥和上游身份（路由 id、目标地址、凭据变量名）派生；两代各占 `sent.max_entries`、`sent.max_bytes` 的一半，滑动 TTL `sent.ttl`。不是映射的权威来源：重放前按当前映射校验绑定，丢失或损坏只会让该节点重新脱敏（已实现，`TestSentMemoRebindingFallsBack`、`TestSentMemoFaultsMaskAsNew`） |
 
 ## 代表性调用路径
 
@@ -94,10 +95,10 @@
 
 1. 虚拟 Key 鉴权；控制头白名单校验；请求体解压并检查体积上限；用 Adapter 解码，遇到未知字段或块返回 400；按 D3 策略处理不可扫描媒体。
 2. 计算作用域（`tenant + principal [+ session]`）；如果有 `previous_response_id`，按续接归属校验后继承原作用域。
-3. `mask`：读取作用域元数据 → 加载 Known 匹配器 → 对每个节点调用 `engine.Plan` → 跨节点传播（受 1 GiB 扫描预算约束）→ 按盲索引批量读取已有映射，对新值派生确定性 ID → 渲染 → `store.Commit`（比对摘要确认结果；结果未知时调用 `CheckCommit`）→ 重新解码请求体并复检。
+3. `mask`：读取已发送文本记录（读失败当作没有记录）→ 读取作用域元数据 → 加载 Known 匹配器 → 对每个节点调用 `engine.Plan` → 跨节点传播（受 1 GiB 扫描预算约束）→ 按盲索引批量读取已有映射和记录引用的 id，对新值派生确定性 ID → 渲染（绑定和输出摘要都成立的节点按记录重发，其余节点按计划渲染）→ `store.Commit`（比对摘要确认结果；结果未知时调用 `CheckCommit`）→ 重新解码请求体并复检（只对重发节点放宽残留检查）。用到记录 id 的提交失败时，重试不再使用记录。上游返回 2xx 之后，后台写记录（失败忽略）。
 4. 只有提交已确认、复检也通过，才带着租户托管的上游凭据转发。
 
-失败归属：步骤 1–3 中任一步失败，都直接返回 4xx 或 5xx，不请求上游。证据：`TestFailClosedMediaAndUpstreamErrors`、`TestRoundTripThreeProtocols`、`TestReplicasShareOneRedisScope`、`TestLongSessionReusesManyMappings`。
+失败归属：步骤 1–3 中任一步失败，都直接返回 4xx 或 5xx，不请求上游；已发送文本记录的读写失败除外，它们只让相关节点按正常流程脱敏。证据：`TestFailClosedMediaAndUpstreamErrors`、`TestRoundTripThreeProtocols`、`TestReplicasShareOneRedisScope`、`TestLongSessionReusesManyMappings`、`TestSentMemoFaultsMaskAsNew`。
 
 ### 6. 网关：流式与收尾副本的块级还原（风险：拒绝还原的工具被还原、残缺参数被当作正常结束）— 已实现
 

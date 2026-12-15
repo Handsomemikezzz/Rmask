@@ -66,6 +66,8 @@ func (h *Handler) forward(w *responseWriter, parent context.Context, t config.Te
 		emitError(w, upstreamError(res))
 		return
 	}
+	// The upstream accepted the request: its texts are now sent.
+	h.sentSaveAsync(m.sent)
 	raw := res.Body
 	reader, close, err := decodedReader(raw, res.Header.Values("Content-Encoding"))
 	if err != nil {

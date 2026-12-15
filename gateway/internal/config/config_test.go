@@ -156,3 +156,26 @@ func TestStorageBackendMustBeExplicit(t *testing.T) {
 		}
 	}
 }
+
+func TestSentMemoConfiguration(t *testing.T) {
+	original := fixture(t)
+	cfg, err := Load(context.Background(), strings.NewReader(original))
+	if err != nil || cfg.Store.Sent != store.DefaultSentOptions() || cfg.Store.Sent.Disabled {
+		t.Fatalf("sent memo defaults not applied: %v", err)
+	}
+	custom := "sent:\n  max_entries: 1000\n  max_bytes: 4194304\n  ttl: 2h\n" + original
+	cfg, err = Load(context.Background(), strings.NewReader(custom))
+	if err != nil || cfg.Store.Sent.MaxEntries != 1000 || cfg.Store.Sent.MaxBytes != 4<<20 || cfg.Store.Sent.TTL != 2*time.Hour {
+		t.Fatalf("sent memo overrides did not apply: %v", err)
+	}
+	cfg, err = Load(context.Background(), strings.NewReader("sent:\n  enabled: false\n"+original))
+	if err != nil || !cfg.Store.Sent.Disabled {
+		t.Fatalf("sent memo could not be disabled: %v", err)
+	}
+	for _, bad := range []string{"max_entries: -1", "max_entries: 1", "max_entries: 99999999", "max_bytes: 1024",
+		"max_bytes: -5", "max_bytes: 4294967296", "ttl: -1s", "ttl: 10ms", "unknown: 1"} {
+		if _, err := Load(context.Background(), strings.NewReader("sent:\n  "+bad+"\n"+original)); err != ErrConfig {
+			t.Fatalf("invalid sent memo configuration %q accepted: %v", bad, err)
+		}
+	}
+}

@@ -36,6 +36,8 @@ type Event struct {
 	RestoreAuthorized int
 	RestoreMasked     int
 	ResponseFallback  int
+	SentReplayed      int
+	SentFallback      int
 	Latency           time.Duration
 }
 
@@ -57,6 +59,8 @@ type output struct {
 	RestoreAuthorized int            `json:"restore_authorized"`
 	RestoreMasked     int            `json:"restore_masked"`
 	ResponseFallback  int            `json:"response_fallback"`
+	SentReplayed      int            `json:"sent_replayed"`
+	SentFallback      int            `json:"sent_fallback"`
 	LatencyMS         int64          `json:"latency_ms"`
 }
 type Logger struct {
@@ -169,7 +173,8 @@ func (l *Logger) Write(e Event) error {
 		NotFound: counts(e.NotFound, false), MIME: make(map[string]int), FileIDs: max(0, e.FileIDs), Decision: decision(e.Decision),
 		Reason: reason(e.Reason), RestoreAuthorized: max(0, e.RestoreAuthorized), RestoreMasked: max(0, e.RestoreMasked),
 		ResponseFallback: max(0, e.ResponseFallback),
-		LatencyMS:        max(0, e.Latency.Milliseconds())}
+		SentReplayed:     max(0, e.SentReplayed), SentFallback: max(0, e.SentFallback),
+		LatencyMS: max(0, e.Latency.Milliseconds())}
 	for raw, n := range e.Media {
 		if n > 0 {
 			o.MIME[mimeType(raw)] += n
