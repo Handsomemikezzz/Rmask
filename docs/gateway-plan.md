@@ -14,6 +14,13 @@
 - 产品行为和已有承诺以 [README.zh-CN.md](../README.zh-CN.md) 为准，模块归属见 [architecture.md](architecture.md)，规则强度见 [engineering-standards.md](engineering-standards.md)。本页与这三份文档冲突时，以它们为准。需要同步修改的条目列在 [§7.4](#74-实施时需同步的文档)。
 - 本版已按交叉审查意见修订，各项意见对应的章节见[附录](#附录交叉审查修订对照)。
 
+> **2026-12-17 维护者决定（部分取代下文）**：
+>
+> - **不做网关插件**。§7.3 中「抽成公共模块，嵌入 Envoy ext_proc、Higress、Kong 等已有网关」的设想不再实施。Rmask 提供脱敏能力、本地脱敏服务和 macOS App；集成方自行选择接入方式：引用库，或者把服务放在自己的网关前面（见 [integration.md](integration.md)）。
+> - **可复用层已经抽出**：协议适配、请求事务、存储接口与内存实现、身份、还原授权、密钥、Known、审计移到独立模块 `llm/`（`rmask/llm`，仅标准库 + `rmask/core`），本页中的 `gateway/internal/protocol`、`internal/proxy` 的请求流程等，现在分别在 `llm/protocol`、`llm/filter` 等包里（§8.1 有对照）。`gateway/` 保留为 `llm/` 之上的多租户参考部署。
+> - **维护者已批准 App 的本地代理**：§2.3 和 §7.3 中「App 本地代理模式需维护者另行决定」已经过时。新增模块 `local/`（`rmask/local`，本地单用户服务与 `rmask` CLI），App 内嵌它作为可选的本地代理，默认关闭。§1.2 中 App「不发起任何网络请求」的承诺相应改为：代理关闭时 App 不监听端口、不发起网络请求；用户打开代理后，App 在回环地址上监听并把脱敏后的请求转发给配置的上游。
+> - 下文的历史设计不改写，被取代的条目在原处标注。
+
 ## 1. 定位与背景
 
 ### 1.1 为什么不再以 MCP Server 作为主防线
@@ -29,7 +36,7 @@ README.zh-CN.md「未来：模型与 MCP」原本计划由 MCP Server 引用 `rm
 
 | 形态 | 面向 | 形式 | 关键承诺 |
 |---|---|---|---|
-| 个人 App（`app/`，已有） | 个人开发者 | macOS 应用，手动粘贴脱敏、手动粘贴还原 | 离线运行，不发起任何网络请求；映射存在本机 `vault.bin` |
+| 个人 App（`app/`，已有） | 个人开发者 | macOS 应用，手动粘贴脱敏、手动粘贴还原 | 离线运行，不发起任何网络请求；映射存在本机 `vault.bin`（**已被取代**：App 现在有默认关闭的本地代理，见文首 2026-12-17 说明） |
 | 企业网关（`gateway/`，规划） | 公司内部团队 | 可部署的多租户服务。客户端把 `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` 指向网关 | 只处理 LLM 出站流量；请求侧 fail closed；按租户和 principal 隔离 |
 
 两种形态共用 `core/` 中的检测、脱敏、还原逻辑，以及占位符契约 `RMASK_<KIND>_<id>`，两者独立演进：网关的需求不能削弱 App 的离线、极简特性，App 的单文件映射库也不进入服务端。
@@ -63,7 +70,7 @@ README.zh-CN.md「未来：模型与 MCP」原本计划由 MCP Server 引用 `rm
 - 对媒体内容做 OCR 或文档解析后再脱敏（D3）。
 - 先把请求发往自家后端、再转发模型的 IDE 工具：如果改 base URL 后模型请求仍不经过网关，就不在覆盖范围内。
 - 按占位符查明文、列出映射原值、管理员「查看原值」这类接口（D4）。
-- 改变个人 App 的形态或承诺。App 的本地代理模式放到 Phase 2 评估，见 [§7.3](#73-phase-2-v2-生态扩展)。
+- 改变个人 App 的形态或承诺。App 的本地代理模式放到 Phase 2 评估，见 [§7.3](#73-phase-2-v2-生态扩展)。（**已被取代**：维护者已批准 App 的本地代理，见文首 2026-12-17 说明。）
 
 ### 2.4 已知安全边界
 
@@ -702,13 +709,13 @@ var (
 
 - 新增 Gemini、Bedrock、Vertex 的 Adapter。它们复用引擎、存储和授权；每家的认证、签名（例如 SigV4）和路由在网关上游层单独集成。
 - 协议无关的 `/v1/mask`、`/v1/restore`：受还原权限约束，只作用于调用方自己的作用域，不支持枚举；同时提供 Go SDK。
-- `gateway/internal/protocol` 稳定后，评估是否抽成公共模块（零依赖），以便嵌入 Envoy ext_proc、Higress、Kong 等已有网关。
-- 个人 App 的本地代理模式（复用协议适配）：这会改变 README 中「App 不发起任何网络请求」的承诺，**需要维护者另行决定**，批准之前不实施。
+- `gateway/internal/protocol` 稳定后，评估是否抽成公共模块（零依赖），以便嵌入 Envoy ext_proc、Higress、Kong 等已有网关。（**已被取代**：公共模块已抽成 `llm/`；不做网关插件，由集成方自行接入，见文首 2026-12-17 说明。）
+- 个人 App 的本地代理模式（复用协议适配）：这会改变 README 中「App 不发起任何网络请求」的承诺，**需要维护者另行决定**，批准之前不实施。（**已被取代**：维护者已批准，已由 `local/` 与 `app/proxy.go` 实现，默认关闭。）
 - **门禁**：每个新 Adapter 都要通过与 Phase 0 相同的回放、流式等价、逻辑值一致与转义、工具授权、续接授权（如果该协议有类似的引用）和防泄露测试。
 
 ### 7.4 实施时需同步的文档
 
-Phase 0 交付时，前五行已经同步（见各文档）。`SECURITY.md` / `CONTRIBUTING.md` 不在本次同步范围内，尚未更新。
+Phase 0 交付时，前五行已经同步（见各文档）。`SECURITY.md` / `CONTRIBUTING.md` 不在本次同步范围内，尚未更新。（2026-12-17：`SECURITY.md` / `CONTRIBUTING.md` 已同步，范围包括 `llm/`、`local/` 与 App 本地代理。）
 
 | 文档 | 需同步的内容 | 时机 |
 |---|---|---|
@@ -727,6 +734,13 @@ Phase 0 交付时，前五行已经同步（见各文档）。`SECURITY.md` / `C
 
 - `gateway/`：独立模块 `rmask/gateway`，Go 1.24，引用 `rmask/core`（`replace => ../core`）。外部依赖只有 `github.com/redis/go-redis/v9` 和 `gopkg.in/yaml.v3`。
   - 包结构：`cmd/rmask-gateway`，以及 `internal/` 下的 `protocol`、`proxy`、`authn`、`authz`、`config`、`keys`、`store`（含 `scope.lua`）、`known`、`audit`。
+  - 2026-12 拆分（行为不变）：可复用部分移到独立模块 `llm/`（`rmask/llm`，只依赖标准库与 `rmask/core`），网关只保留企业外壳：
+    - `llm/protocol`、`llm/keys`、`llm/known`、`llm/audit`：原 `internal/` 同名包整体移动；
+    - `llm/authz`：还原授权与续接校验，去掉 YAML 解码（规则的 YAML 形式改由 `gateway/internal/config` 解码后转换）；
+    - `llm/identity`：`Principal`、`ValidLabel`、`NormalizeIdentity`、`ComputeScopeID`（来自原 `authn`；虚拟 Key 鉴权仍在 `gateway/internal/authn`）；
+    - `llm/store`：`Store` / `SentStore` 接口、内存实现、`MappingDigest` 与各实现共用的参数校验，共享契约测试在 `llm/store/storetest`；Redis 实现（`redis.go`、`scope.lua`、`sent_redis.go`、`ValidateRedis`）移到 `gateway/internal/redisstore`；
+    - `llm/filter`：原 `proxy` 中鉴权之后的请求侧流程（`plan.go`、`sent.go`、控制头、解压、作用域）与响应侧粘合（还原、lease 续期与释放、已还原标记、续接登记、2xx 后写记录、上游错误净化），以 `Begin` → `Txn` 的事务形式提供，不发上游请求、不持有上游凭据；
+    - `gateway/internal/proxy`：虚拟 Key 鉴权 → 租户 → 并发槽 → 路由 → `filter.Begin` → 带租户凭据转发 → 经 `Txn` 回写响应 → 审计。
 - `core/` 的 C1–C6（§6）已全部落地，`core/go.mod` 仍然没有 `require`：
 
   | 编号 | 落地的 API |
@@ -777,6 +791,8 @@ Phase 0 交付时，前五行已经同步（见各文档）。`SECURITY.md` / `C
 | 热缓存，带新增（300 个请求，每个 18 个复用值 + 2 个新值） | p50 3.13 ms，p95 6.18 ms，p99 8.07 ms，最大 10.78 ms | 57.1 | 9,266 B / 14,407 B |
 | 4 个租户并发（每租户 8 个协程，共 1280 个请求，每个 19 个复用值 + 1 个新值） | p50 33.98 ms，p95 51.43 ms，p99 79.16 ms，最大 83.17 ms；吞吐 866 请求/秒 | 56.4 | 8,331 B / 14,851 B |
 
+2026-12-17 把可复用部分拆到 `llm/` 之后，在同一台机器上重跑：冷缓存首请求约 1.2 秒，热缓存 p50 2.07 ms（这次只记录了这两个数字）。
+
 加入记录之前的上一轮实测（同一台机器）：热缓存只复用 p50 2.31 ms、每请求写入 7,755 B；带新增 p50 3.22 ms、写入 8,286 B；并发 p50 38.53 ms、759 请求/秒。两轮之间的延迟差在本机噪声范围内，每请求写入的字节多了约 1 KB，主要是 `PutSent` 的脚本参数。
 
 **内存**：
@@ -807,6 +823,8 @@ Phase 0 交付时，前五行已经同步（见各文档）。`SECURITY.md` / `C
 | 已发送文本记录 | 已有自动化测试并在本地通过（`proxy/sent_test.go`、`store/sent_test.go`、`config/config_test.go`）：三协议的历史原样重发、策略变更、跨路由与跨 principal 不命中、转义写法、绑定失效回退、读写与格式故障注入、复检不放宽新文本、内存与 Redis 的原始字节防泄露、两代容量与 TTL |
 | 单请求复用上限 | **8192 这个上限值没有压测过**。已测的最大规模是：store 层单次提交复用 2048 个映射，proxy 层单请求复用 640 个映射。复用量很大时 Lua 对 Redis 的阻塞时长未知 |
 
+2026-12-17 拆出 `llm/` 之后（本机，没有 CI）：`cd core && go test -race ./...`、`cd llm && go test -race ./...` 通过；`make test-gateway`（Redis 8.0.1）通过，网关测试数从拆分前的 178 个变为 182 个，原有测试全部保留；`make test` 通过（`app/` 的测试这次可以运行）；`make fuzz-stream` 60 秒（约 1295 万次执行）通过；20 万条压测重跑见 §8.3。上表中的未完成项仍未完成。
+
 ### 8.5 已知未完成项
 
 - 真实 SDK 回放，以及 extended thinking 的逐模型支持矩阵。
@@ -814,7 +832,7 @@ Phase 0 交付时，前五行已经同步（见各文档）。`SECURITY.md` / `C
 - 8192 复用上限的压测。
 - 总扫描预算目前只是一个上限（1 GiB），扫描开销仍随「值个数 × 文本长度」线性增长，没有改成多模式匹配。
 - 每请求第三次解密的来源。
-- `SECURITY.md` / `CONTRIBUTING.md` 的同步（§7.4）。
+- ~~`SECURITY.md` / `CONTRIBUTING.md` 的同步（§7.4）~~：2026-12-17 已完成。
 
 ## 附录：交叉审查修订对照
 
@@ -847,13 +865,13 @@ Phase 0 交付时，前五行已经同步（见各文档）。`SECURITY.md` / `C
 
 | 部分 | 内容 |
 |---|---|
-| 密钥 | `K_scope_sent = HKDF(tenant root, "rmask-gw-sent-v1", tenant, scope_id)`，与盲索引密钥分开（[keys.go](../gateway/internal/keys/keys.go) `ScopeSentHMACKey`） |
+| 密钥 | `K_scope_sent = HKDF(tenant root, "rmask-gw-sent-v1", tenant, scope_id)`，与盲索引密钥分开（[keys.go](../llm/keys/keys.go) `ScopeSentHMACKey`） |
 | 记录名 | `HMAC(K_scope_sent, "sent-text" ‖ 上游身份 ‖ 键名 ‖ 节点逻辑值)` 的前 16 字节（hex）。`K_scope_sent` 由含会话收窄的 `scope_id` 派生，所以会话之间互不命中。逻辑值是解码后的值（§4.3），所以同一段文本换一种 JSON 转义写法也是同一条记录 |
-| 上游身份 | 长度前缀编码的「路由 id ‖ 规范化目标 ‖ 凭据变量名」（[sent.go](../gateway/internal/proxy/sent.go) `routeIdentity`）。规范化目标是小写 scheme 和 host、显式端口（缺省补 443/80）、去掉末尾 `/` 的路径，与转发时拼出的地址一致；凭据只用 `credential_env` 的变量名，不用凭据值。运维把某个路由改到另一个厂商、代理或账号时，即使 id 不变，旧记录也不再命中 |
+| 上游身份 | 长度前缀编码的「路由 id ‖ 规范化目标 ‖ 凭据变量名」（[forward.go](../gateway/internal/proxy/forward.go) `routeIdentity`）。规范化目标是小写 scheme 和 host、显式端口（缺省补 443/80）、去掉末尾 `/` 的路径，与转发时拼出的地址一致；凭据只用 `credential_env` 的变量名，不用凭据值。运维把某个路由改到另一个厂商、代理或账号时，即使 id 不变，旧记录也不再命中 |
 | Redis key | `rmask:sent:{tenant:principal_container}:cur` 和 `:old` 两个 hash。`principal_container` 是同一 principal 不带会话的作用域 ID，即容器只按 tenant + principal 划分，不随客户端可控的会话标识（`X-Rmask-Session`、`metadata.user_id`、`prompt_cache_key` 等）增长 |
 | 记录值 | 版本（1 字节）＋ `HMAC(K_scope_sent, "sent-output" ‖ 当时发出的逻辑值)` 的前 16 字节 ＋ 每个遮住位置的 `(start uint32, end uint32, id 8 字节)`。没有 Kind、hint 或任何值的片段 |
 
-**命中与重放**（[sent.go](../gateway/internal/proxy/sent.go)、[plan.go](../gateway/internal/proxy/plan.go)）：
+**命中与重放**（[sent.go](../llm/filter/sent.go)、[plan.go](../llm/filter/plan.go)）：
 
 - 检测和 Known 匹配照常对所有节点运行，跨节点传播、选中值集合与不启用记录时相同；命中只改变该节点怎么渲染。
 - 记录引用的占位符 id 与本请求的其他映射一起批量读取，解密并核对盲索引后只进入 overlay。渲染之后，只有**成功重放的节点实际用到**、且本请求没有因为别的原因加载的 id，才列入提交的 `Reused`：提交会原子地确认它们仍然存在，并签发 lease、续 LRU。

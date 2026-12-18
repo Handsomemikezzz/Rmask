@@ -12,10 +12,11 @@
 | MUST | 脱敏 fail closed：Detector 报错、自检失败、落库失败时，没有输出也不复制。不得加“检测失败时按原文输出”之类的降级路径。 | `TestDetectorFailureFailsClosed`、`TestSafetyCheckRefusesInconsistentMappings`、`App.CopyMasked` 的顺序 |
 | MUST | 映射先落库成功，再写剪贴板；预览阶段的占位符只存内存。 | [`App.CopyMasked`](../app/app.go)、`TestPreviewThenCommitKeepsPlaceholders` |
 | MUST | 还原值留在 Go 侧，只在用户显示或复制时交给界面；复制还原结果时带 Concealed 标记并按设置清除。 | [`App.Restore`](../app/app.go)、[clipboard_darwin.go](../app/clipboard_darwin.go)；无自动化测试，需手工验证 |
-| MUST | App 不发起网络请求、不加载远程资源；构建产物保留 [vite.config.ts](../app/frontend/vite.config.ts) 注入的 CSP。新增依赖不得引入遥测或远程调用。 | 构建产物 `index.html` 中的 CSP；README.zh-CN.md「已验证」的 socket 检查（手工） |
+| MUST | App 的网络活动只有本地代理：用户打开后，在 `127.0.0.1:<端口>` 上的回环监听，以及把脱敏后的请求转发到配置的上游（默认 `https://api.anthropic.com`、`https://api.openai.com`）。代理关闭时 App 不监听端口、不发起任何网络请求；界面不加载远程资源，构建产物保留 [vite.config.ts](../app/frontend/vite.config.ts) 注入的 CSP；新增依赖不得引入遥测或远程调用。代理默认关闭，只能由用户在界面上打开。 | 构建产物 `index.html` 中的 CSP；`TestProxyMasksRestoresAndStops`（停止后端口关闭）；代理关闭时的 socket 检查需用打包版手工复核（README.zh-CN.md「已验证」中的记录早于本地代理） |
+| MUST | 本地代理与 App 脱敏一样 fail closed：检测规则读不出时不启动（不以默认规则代替）；规则改变后正在运行的代理必须换用新规则，新规则被拒绝时停下，不得继续用旧规则转发；任何启动失败都不改动代理的数据文件，也不新建 KEK 去替代缺失的 KEK。 | `TestProxyNeedsReadableRules`、`TestProxyRestartsWhenRulesChange`、`TestProxyKeyFailuresLeaveFilesAlone`、`TestLocalKEKItem` |
 | MUST | 库文件存在而无法解密时不覆盖、不新建密钥；“新建”只把旧文件改名保留。 | `TestWrongKeyLeavesFileAlone`、[`App.openVault`](../app/app.go) |
 | MUST | 开发与测试不触碰正式数据：用 `make dev`（`Rmask-dev` 目录 + `dev.key` 文件密钥）或 `t.TempDir()` + `vault.StaticKey`。 | [devkey.go](../app/devkey.go)、[app_test.go](../app/app_test.go) |
-| MUST | `core` 只用 Go 标准库，不依赖 `app/`、`gateway/`、UI 或 macOS：它同时服务离线个人 App 和企业网关 `gateway/`。为网关新增的能力都必须是可选项，默认值保持 App 原有行为。 | [core/go.mod](../core/go.mod) 无 require；`make test` 通过 |
+| MUST | `core` 只用 Go 标准库，不依赖 `app/`、`gateway/`、UI 或 macOS：它同时服务 App 和 `llm/`（进而服务 `local/` 与 `gateway/`）。为 LLM 层新增的能力都必须是可选项，默认值保持 App 原有行为。 | [core/go.mod](../core/go.mod) 无 require；`make test` 通过 |
 
 ## 检测规则与 Detector
 
@@ -25,7 +26,7 @@
 - MUST：新增或放宽规则时，在 [corpus_test.go](../core/engine/corpus_test.go) 增加应脱敏与不应脱敏的样本；每例往返还原逐字节一致。git SHA、UUID、版本号、`max_tokens` 等误报样本须继续不脱敏。
 - SHOULD：置信度沿用现有分层：厂商格式 High，命名字段按值形态 High/Medium，启发式只给 Low（建议，默认不脱敏）。
 - MUST：从 Magpie 移植的代码保留文件头注明来源，许可证见 [third_party/MAGPIE_LICENSE](../third_party/MAGPIE_LICENSE)。
-- 远程模型：README.zh-CN.md「未来：模型与 MCP」写明需把远程服务明确为可信边界、默认不发送原文。接入前须获维护者决定（**待决**）。
+- 远程模型：README.zh-CN.md「未来」写明需把远程服务明确为可信边界、默认不发送原文。接入前须获维护者决定（**待决**）。
 
 ## 占位符与还原
 
@@ -47,17 +48,17 @@
 - MUST：库文件格式（`RMV1` 魔数、AAD `rmask-vault-v1`、JSON 字段名 `p/v/k/f/h/b/c/u`）是持久化契约。变更前说明已有 `vault.bin` 如何继续读取或迁移，并有旧文件可读的测试；无法兼容的变更交维护者决定。
 - MUST：每次写入走 `writeAtomic`（同目录临时文件、0600、fsync、rename）；写失败时内存状态回滚（`TestFailedWriteChangesNothing`）。
 - MUST：最近一次复制所涉及的映射不被淘汰（`TestRetentionSparesLatestBatch`）；被淘汰的数量要能返回给界面。
-- MUST：密钥只经 Security.framework 读写，不经 `security` 命令行（避免出现在进程参数中）；Keychain service/account 名是契约，改名等于丢失现有库。
+- MUST：密钥只经 Security.framework 读写，不经 `security` 命令行（避免出现在进程参数中）；Keychain service/account 名是契约，改名等于丢失现有库（`dev.rmask.vault` / `vault-key-v1`）或本地代理的映射（`dev.rmask.vault` / `local-kek-v1`）。两个条目互不替代：`ResetVault` 只删映射库密钥。
 - MUST：密钥条目允许任何程序读取（ad-hoc 签名每次构建都会变，只信任创建者会让每次更新都要求登录密码）。改条目访问控制只能删除后以同一密钥重新写入（原地修改必弹密码框）；写入失败要按原访问方式写回，不得让密钥离开钥匙串。
 - 验收：`make test`（`keychain_darwin_test.go` 在临时钥匙串文件中、用测试专用 service 名验证旧条目迁移与新条目访问控制）；弹窗与真实登录钥匙串无法在测试中覆盖，需用打包版手工验证：升级后可还原，重新构建后不再弹窗，错误密钥时提示而不覆盖。
 
 ## 企业网关（gateway/）
 
-触发：修改 `gateway/` 下的任何代码，或者修改网关所依赖的 `core` 选项。设计与 Phase 0 实现状态见 [gateway-plan.md](gateway-plan.md)，模块归属见 [architecture.md](architecture.md#模块职责)。
+触发：修改 `llm/` 或 `gateway/` 下的任何代码，或者修改它们所依赖的 `core` 选项。`llm/` 是可复用的脱敏库（仅标准库 + `core`），网关是其上的企业外壳；本节规则对两者都适用。设计与 Phase 0 实现状态见 [gateway-plan.md](gateway-plan.md)，模块归属见 [architecture.md](architecture.md#模块职责)。
 
 | 强度 | 规则 | 证据 |
 |---|---|---|
-| MUST | 先提交后转发：映射提交成功、核对摘要一致、并通过重新解码后的复检，之后才请求上游。提交结果未知时，用 `CheckCommit` 核查；核查不了就返回 503。 | `TestFailClosedMediaAndUpstreamErrors`（应答丢失注入）、[plan.go](../gateway/internal/proxy/plan.go) |
+| MUST | 先提交后转发：映射提交成功、核对摘要一致、并通过重新解码后的复检，之后才请求上游。提交结果未知时，用 `CheckCommit` 核查；核查不了就返回 503。 | `TestFailClosedMediaAndUpstreamErrors`（应答丢失注入）、[plan.go](../llm/filter/plan.go) |
 | MUST | 请求侧 fail closed：遇到未知字段或块、非法 Unicode、敏感值落在对象键或非字符串节点、超出体积或扫描预算、存储或密钥不可用时，都拒绝请求，上游 0 次调用。 | `TestFailClosedMediaAndUpstreamErrors`、`TestRequestRejectsUnknownAndInvalidUnicode` |
 | MUST | 以解码后的逻辑值为准：内层 JSON（tool 参数）先递归解码，HMAC、盲索引和复检都基于逻辑值；写回时只替换字符串值节点，并做双层转义。 | `TestRequestLogicalValues`、`TestRoundTripThreeProtocols` |
 | MUST | 不在任何地方留下明文：审计只记计数和白名单内的规范值（`unscanned_media_count`、`media_types`、`file_id_count`；不可信的 Kind 归入 `OTHER`）；上游错误包装成固定结构，消息经 `engine.Redact` 和词表过滤；HTTP 服务器错误日志丢弃；Redis 中只存密文、盲索引和摘要，已发送文本记录只存带作用域密钥的哈希、位置和占位符 id。 | `TestAuditAllowlistAndNoPlaintext`、`TestAuditKeepsCustomKindsAndFieldNames`、`TestRedisRestartAndRawPrivacy`、`TestRedisSentFailureAndRawPrivacy`、`TestSentMemoKeepsHistoryAsSent` |
@@ -70,6 +71,18 @@
 | MUST | 幂等记录 `o:` 只存摘要，保留期为 `max(lease, min(5m, 作用域 TTL))`；只复用的提交不递增 `version`，也不写变更日志。 | `TestReuseCommitsAreCompact` |
 | SHOULD | 部署时在前面做 TLS 终止，并隔离网段；监听地址默认 `127.0.0.1:8080`。 | [gateway-plan.md §8.2](gateway-plan.md#82-已落地的契约与-17-的设计相比有补充或改动) |
 | SHOULD | 网关测试只使用合成密钥；性能数字只在 [gateway-plan.md §8.3](gateway-plan.md#83-本机实测20-万条作用域真实-redis-8) 记录实测值，并写明测量环境。 | `RMASK_BENCH_200K=1` 的 `TestBench200kScope` |
+
+## 本地服务（local/）
+
+触发：修改 `local/`，或 App 中内嵌它的 [proxy.go](../app/proxy.go)。上一节对 `llm/` 的规则同样适用；数据目录与失败语义见 [architecture.md「本地服务」](architecture.md#本地服务local)。
+
+| 强度 | 规则 | 证据 |
+|---|---|---|
+| MUST | 只接受本机请求：默认只监听回环地址，非回环需显式允许；`Host` 不是 `localhost` / 回环 IP（允许非回环时为 IP 字面量）或请求带 `Origin` 时 403；只服务三种协议的端点，其余 404 且不转发。 | `TestListenAddressMustBeLoopback`、`TestLocalOnlyAccess` |
+| MUST | 客户端凭据（`x-api-key`、`Authorization`）只原样透传给配置的上游，不写日志、审计、磁盘，也不替客户端补凭据；已发送文本记录的上游身份只用凭据的带密钥 HMAC。上游客户端不跟随重定向。 | `TestThreeProtocolsMaskRestoreAndPassThroughCredential`、`TestMissingCredentialIsForwardedWithout`、`TestMemoIsolatedPerCredential`、`TestDataDirHoldsNoPlaintext` |
+| MUST | 先落盘后转发：新增或淘汰映射的提交在日志 fsync 之后才返回；写日志失败后不再接受新的提交，直到重启回放。 | `TestCommitIsWrittenBeforeReturn`、`TestWriteFailureFailsClosed` |
+| MUST | 启动失败不改动数据：数据目录被锁、密钥材料打不开或缺失、日志中间损坏时拒绝启动，文件保持原样，不新建 KEK 或密钥材料；只有撕裂的尾部可以截断。 | `TestSecondInstanceIsRefused`、`TestUnopenableKeysRefuseAndLeaveFiles`、`TestDamageRefusesAndLeavesFile`、`TestTornTailIsTruncated` |
+| MUST | 数据目录里不含明文：日志、记录文件、密钥文件中 grep 不到种子值和客户端凭据。 | `TestJournalHoldsNoPlaintext`、`TestDataDirHoldsNoPlaintext` |
 
 ## Go ↔ 前端契约
 
@@ -86,10 +99,11 @@
 |---|---|
 | 文档、注释、内部改名 | 核对链接与引用 |
 | `core` 逻辑 | `make test`；脱敏/还原相关加跑 `make fuzz` |
-| `app` Go 侧 | `make test`；涉及剪贴板、Keychain、菜单时用 `make dev` 或打包版手工走一遍，并说明是手工验证 |
+| `app` Go 侧 | `make test`；涉及剪贴板、Keychain、菜单、本地代理时用 `make dev` 或打包版手工走一遍，并说明是手工验证；本地代理的测试只用临时目录、静态 KEK 和 httptest 上游，不连真实服务商 |
 | 前端 | `cd app/frontend && npx tsc --noEmit`；交互改动用 `make dev` 手工验证 |
 | 库格式、密钥、占位符格式 | 上述全部 + 旧数据兼容测试；交付说明里写清最坏后果 |
-| 协议适配 / 网关（`gateway/`） | `make test-gateway`（即 `cd gateway && go test -race ./...`，Redis 相关测试需要本机有 ≥ 7.4 的 `redis-server`）；涉及流式还原时加跑 `make fuzz-stream`（`FuzzStreamRestore`）。容量或性能相关的改动还要用 `RMASK_BENCH_200K=1` 重跑 20 万条压测，并更新 [gateway-plan.md §8.3](gateway-plan.md#83-本机实测20-万条作用域真实-redis-8)。真实 SDK 回放需要设置 `RMASK_SDK_PYTHON`，否则会跳过，报告中必须写明 |
+| 本地服务（`local/`） | `make test-local`（即 `cd local && go test -race ./...`，只用 `t.TempDir()` 和 httptest 上游）；`local/` 必须保持只依赖标准库、`core` 与 `llm`；改动 `llm/` 时同时跑 `make test-llm`。手工验证用 `make local` 构建的二进制，必须加 `--data-dir <临时目录>`，上游用本机 mock，不连真实服务商；报告中写明是手工验证 |
+| 协议适配 / 脱敏库 / 网关（`llm/`、`gateway/`） | `make test-llm`（即 `cd llm && go test -race ./...`）与 `make test-gateway`（即 `cd gateway && go test -race ./...`，Redis 相关测试需要本机有 ≥ 7.4 的 `redis-server`）；`llm/` 必须保持只依赖标准库与 `core`（`cd llm && go list -deps ./...` 中不出现第三方模块）；涉及流式还原时加跑 `make fuzz-stream`（`FuzzStreamRestore`）。容量或性能相关的改动还要用 `RMASK_BENCH_200K=1` 重跑 20 万条压测，并更新 [gateway-plan.md §8.3](gateway-plan.md#83-本机实测20-万条作用域真实-redis-8)。真实 SDK 回放需要设置 `RMASK_SDK_PYTHON`，否则会跳过，报告中必须写明 |
 | 修 Bug | 能区分修复前后的回归测试（修复前失败、修复后通过），或说明为何无法取得、用了什么替代验证 |
 
 - MUST：报告中区分“运行并通过”“只读过测试”“手工验证”“未验证”。没有 CI，所有结论都写明是本地运行。
