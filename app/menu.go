@@ -33,14 +33,14 @@ func systemLanguage() string {
 }
 
 type menuText struct {
-	goMenu, mask, restore, vault, settings          string
+	goMenu, mask, restore, vault, proxy, settings    string
 	actions, copyResult, paste, maskSelection, clear string
 }
 
 var menuTexts = map[string]menuText{
-	langEN: {"Go", "Mask", "Restore", "Vault", "Settings…",
+	langEN: {"Go", "Mask", "Restore", "Vault", "Local Proxy", "Settings…",
 		"Actions", "Copy Result", "Paste from Clipboard", "Mask Selection", "Clear"},
-	langZH: {"前往", "脱敏", "还原", "映射库", "设置…",
+	langZH: {"前往", "脱敏", "还原", "映射库", "本地代理", "设置…",
 		"操作", "复制结果", "从剪贴板粘贴", "脱敏所选内容", "清空"},
 }
 
@@ -66,6 +66,7 @@ func (a *App) buildMenu(lang string) *menu.Menu {
 	nav.AddText(t.mask, keys.CmdOrCtrl("1"), emit("mask"))
 	nav.AddText(t.restore, keys.CmdOrCtrl("2"), emit("restore"))
 	nav.AddText(t.vault, keys.CmdOrCtrl("3"), emit("vault"))
+	nav.AddText(t.proxy, keys.CmdOrCtrl("4"), emit("proxy"))
 	nav.AddText(t.settings, keys.CmdOrCtrl(","), emit("settings"))
 	act := m.AddSubmenu(t.actions)
 	act.AddText(t.copyResult, keys.CmdOrCtrl("return"), emit("copy"))

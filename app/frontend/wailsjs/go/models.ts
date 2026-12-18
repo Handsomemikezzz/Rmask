@@ -180,6 +180,70 @@ export namespace main {
 	        this.clearSeconds = source["clearSeconds"];
 	    }
 	}
+	export class ProxyStats {
+	    requests: number;
+	    forwarded: number;
+	    rejected: Record<string, number>;
+	    masked: Record<string, number>;
+	    restored: number;
+	    notFound: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProxyStats(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.requests = source["requests"];
+	        this.forwarded = source["forwarded"];
+	        this.rejected = source["rejected"];
+	        this.masked = source["masked"];
+	        this.restored = source["restored"];
+	        this.notFound = source["notFound"];
+	    }
+	}
+	export class ProxyStatus {
+	    enabled: boolean;
+	    running: boolean;
+	    busy: boolean;
+	    address: string;
+	    port: number;
+	    error: string;
+	    stats: ProxyStats;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProxyStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.running = source["running"];
+	        this.busy = source["busy"];
+	        this.address = source["address"];
+	        this.port = source["port"];
+	        this.error = source["error"];
+	        this.stats = this.convertValues(source["stats"], ProxyStats);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class RestoredInfo {
 	    placeholder: string;
 	    kind: string;
@@ -242,6 +306,8 @@ export namespace main {
 	export class Settings {
 	    clipboardClearSeconds: number;
 	    language: string;
+	    proxyEnabled: boolean;
+	    proxyPort: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -251,6 +317,8 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.clipboardClearSeconds = source["clipboardClearSeconds"];
 	        this.language = source["language"];
+	        this.proxyEnabled = source["proxyEnabled"];
+	        this.proxyPort = source["proxyPort"];
 	    }
 	}
 	export class Status {

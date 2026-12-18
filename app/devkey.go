@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"rmask/local"
 )
 
 // Development builds (wails dev -tags rmaskdev) never touch the Keychain: a
@@ -113,3 +115,9 @@ func resetKey(dataDir string) error {
 func isKeyMissing(error) bool { return false }
 
 func keyStorageName() string { return "file (development build)" }
+
+// proxyKeyProvider keeps the local proxy's KEK in <dataDir>/local/kek.key,
+// like the rmask CLI does, so development builds never touch the Keychain.
+func proxyKeyProvider(proxyDir string) local.KeyProvider {
+	return local.FileKeyProvider(filepath.Join(proxyDir, local.KeyFile))
+}

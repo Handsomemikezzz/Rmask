@@ -82,3 +82,26 @@ func TestDevKeyResetChangesKey(t *testing.T) {
 		t.Fatal("the key did not change")
 	}
 }
+
+// Development builds keep the proxy's KEK in a file in the proxy's own data
+// folder (Rmask-dev/local/kek.key), made only on first run.
+func TestDevProxyKEKFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "local")
+	if err := os.MkdirAll(dir, 0o700); err != nil { // local.New makes it before asking for the KEK
+		t.Fatal(err)
+	}
+	if _, err := proxyKeyProvider(dir).KEK(false); err == nil {
+		t.Fatal("a KEK was read before one was made")
+	}
+	k1, err := proxyKeyProvider(dir).KEK(true)
+	if err != nil || len(k1) != 32 {
+		t.Fatalf("KEK: %v", err)
+	}
+	k2, err := proxyKeyProvider(dir).KEK(false)
+	if err != nil || !bytes.Equal(k1, k2) {
+		t.Fatalf("KEK changed: %v", err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "kek.key")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("kek.key: %v", err)
+	}
+}

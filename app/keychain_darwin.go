@@ -166,22 +166,48 @@ import (
 	"errors"
 	"fmt"
 	"unsafe"
+
+	"rmask/local"
 )
 
 // The service and account names are a contract: renaming them loses every
-// existing vault. They are variables only so tests can use their own.
+// existing vault (and the local proxy's key material). They are variables
+// only so tests can use their own.
 var (
 	keychainService = "dev.rmask.vault"
 	keychainAccount = "vault-key-v1"
+	// localKEKAccount holds the local proxy's key-encryption key, a second
+	// item under the same service. It is separate from the vault key:
+	// ResetVault never removes it, and it never opens the vault.
+	localKEKAccount = "local-kek-v1"
 )
 
 const (
 	keychainLabel       = "Rmask vault key"
+	localKEKLabel       = "Rmask local proxy key"
 	errSecItemNotFound  = -25300
 	errSecDuplicateItem = -25299
 )
 
-var errKeyMissing = errors.New("the vault key is not in the Keychain")
+var (
+	errKeyMissing = errors.New("the vault key is not in the Keychain")
+	errKEKMissing = errors.New("the local proxy key is not in the Keychain")
+)
+
+// kcItem names one generic password item and how errors speak of it.
+type kcItem struct {
+	service, account, label string
+	what                    string // "vault key", in error messages
+	missing                 error
+}
+
+func vaultItem() kcItem {
+	return kcItem{keychainService, keychainAccount, keychainLabel, "vault key", errKeyMissing}
+}
+
+func kekItem() kcItem {
+	return kcItem{keychainService, localKEKAccount, localKEKLabel, "local proxy key", errKEKMissing}
+}
 
 // keychainKey keeps the vault's 32-byte key as a generic password item in the
 // user's login Keychain. The key never leaves the process except to the
@@ -194,8 +220,20 @@ type keychainKey struct {
 	create bool // make a key when there is none
 }
 
-func (k keychainKey) Key() ([]byte, error) {
-	b, err := kcGet()
+func (k keychainKey) Key() ([]byte, error) { return vaultItem().key(k.create) }
+
+// keychainKEK is the local proxy's KEK (local.KeyProvider) in its own
+// Keychain item, with the vault key's access rules. A key is made only when
+// create is true (the proxy's first run: no key material and no mappings);
+// otherwise a missing item is an error, never silently replaced.
+type keychainKEK struct{}
+
+func (keychainKEK) KEK(create bool) ([]byte, error) { return kekItem().key(create) }
+
+// key reads the item's 32-byte key, making one when there is none and create
+// is set.
+func (it kcItem) key(create bool) ([]byte, error) {
+	b, err := it.get()
 	if err == nil {
 		if len(b) != 32 {
 			return nil, errors.New("the Keychain item for Rmask holds an invalid key")
@@ -203,40 +241,40 @@ func (k keychainKey) Key() ([]byte, error) {
 		// An item written by an earlier version trusts only that build. Best
 		// effort: the key is already in hand, so a failure only means the next
 		// launch may ask again.
-		_ = kcOpenAccess(b)
+		_ = it.openAccess(b)
 		return b, nil
 	}
-	if !errors.Is(err, errKeyMissing) || !k.create {
+	if !errors.Is(err, it.missing) || !create {
 		return nil, err
 	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	if err := kcAdd(key, true); err != nil {
+	if err := it.add(key, true); err != nil {
 		if errors.Is(err, errDuplicate) {
-			return kcGet()
+			return it.get()
 		}
 		return nil, err
 	}
 	return key, nil
 }
 
-// kcOpenAccess lets any app read an item that trusts only certain builds.
+// openAccess lets any app read an item that trusts only certain builds.
 // Changing an item's access in place always makes macOS ask for the login
 // password, but deleting an item does not, so it is written again with the
 // same key.
-func kcOpenAccess(key []byte) error {
-	open, err := kcIsOpen()
+func (it kcItem) openAccess(key []byte) error {
+	open, err := it.isOpen()
 	if err != nil || open {
 		return err
 	}
-	if err := kcDelete(); err != nil {
+	if err := it.delete(); err != nil {
 		return err
 	}
-	if err := kcAdd(key, true); err != nil {
+	if err := it.add(key, true); err != nil {
 		// never leave the key out of the Keychain: put it back as it was
-		if err2 := kcAdd(key, false); err2 != nil {
+		if err2 := it.add(key, false); err2 != nil {
 			return err2
 		}
 		return err
@@ -246,18 +284,24 @@ func kcOpenAccess(key []byte) error {
 
 var errDuplicate = errors.New("duplicate keychain item")
 
-func kcGet() ([]byte, error) {
-	svc, acc := C.CString(keychainService), C.CString(keychainAccount)
+// The vault item's operations, as the vault code and its tests use them.
+func kcGet() ([]byte, error)            { return vaultItem().get() }
+func kcAdd(key []byte, open bool) error { return vaultItem().add(key, open) }
+func kcIsOpen() (bool, error)           { return vaultItem().isOpen() }
+func kcDelete() error                   { return vaultItem().delete() }
+
+func (it kcItem) get() ([]byte, error) {
+	svc, acc := C.CString(it.service), C.CString(it.account)
 	defer C.free(unsafe.Pointer(svc))
 	defer C.free(unsafe.Pointer(acc))
 	var out unsafe.Pointer
 	var n C.long
 	st := C.rm_kc_get(svc, acc, &out, &n)
 	if st == errSecItemNotFound {
-		return nil, errKeyMissing
+		return nil, it.missing
 	}
 	if st != 0 {
-		return nil, kcError("read the vault key from the Keychain", st)
+		return nil, kcError("read the "+it.what+" from the Keychain", st)
 	}
 	defer C.free(out)
 	b := C.GoBytes(out, C.int(n))
@@ -266,8 +310,8 @@ func kcGet() ([]byte, error) {
 	return b, nil
 }
 
-func kcAdd(key []byte, open bool) error {
-	svc, acc, lab := C.CString(keychainService), C.CString(keychainAccount), C.CString(keychainLabel)
+func (it kcItem) add(key []byte, open bool) error {
+	svc, acc, lab := C.CString(it.service), C.CString(it.account), C.CString(it.label)
 	defer C.free(unsafe.Pointer(svc))
 	defer C.free(unsafe.Pointer(acc))
 	defer C.free(unsafe.Pointer(lab))
@@ -280,33 +324,33 @@ func kcAdd(key []byte, open bool) error {
 		return errDuplicate
 	}
 	if st != 0 {
-		return kcError("store the vault key in the Keychain", st)
+		return kcError("store the "+it.what+" in the Keychain", st)
 	}
 	return nil
 }
 
-func kcIsOpen() (bool, error) {
-	svc, acc := C.CString(keychainService), C.CString(keychainAccount)
+func (it kcItem) isOpen() (bool, error) {
+	svc, acc := C.CString(it.service), C.CString(it.account)
 	defer C.free(unsafe.Pointer(svc))
 	defer C.free(unsafe.Pointer(acc))
 	var open C.int
 	st := C.rm_kc_is_open(svc, acc, &open)
 	if st == errSecItemNotFound {
-		return false, errKeyMissing
+		return false, it.missing
 	}
 	if st != 0 {
-		return false, kcError("check which apps may read the vault key", st)
+		return false, kcError("check which apps may read the "+it.what, st)
 	}
 	return open != 0, nil
 }
 
-func kcDelete() error {
-	svc, acc := C.CString(keychainService), C.CString(keychainAccount)
+func (it kcItem) delete() error {
+	svc, acc := C.CString(it.service), C.CString(it.account)
 	defer C.free(unsafe.Pointer(svc))
 	defer C.free(unsafe.Pointer(acc))
 	st := C.rm_kc_delete(svc, acc)
 	if st != 0 && st != errSecItemNotFound {
-		return kcError("remove the old vault key from the Keychain", st)
+		return kcError("remove the old "+it.what+" from the Keychain", st)
 	}
 	return nil
 }
@@ -338,6 +382,9 @@ func useTestKeychain(path, password string) (func(), error) {
 const devMode = false
 
 func newKeyProvider(_ string, create bool) keyProvider { return keychainKey{create: create} }
+
+// proxyKeyProvider is the local proxy's KEK: its own Keychain item.
+func proxyKeyProvider(string) local.KeyProvider { return keychainKEK{} }
 
 func resetKey(string) error { return kcDelete() }
 

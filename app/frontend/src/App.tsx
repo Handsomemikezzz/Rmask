@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, isApp, onEvent, Status } from './api'
+import { api, isApp, onEvent, ProxyError, Status } from './api'
 import { I18nProvider, useI18n } from './i18n'
-import { IconAlert, IconArrowLeft, IconSettings, IconVault } from './icons'
+import { IconAlert, IconArrowLeft, IconProxy, IconSettings, IconVault } from './icons'
 import { MaskState, MaskView } from './MaskView'
+import { ProxyView } from './ProxyView'
 import { RestoreView } from './RestoreView'
 import { SettingsView } from './SettingsView'
 import { ConfirmProvider, ToastProvider, useConfirm, useToast } from './ui'
 import { VaultView } from './VaultView'
 
 type Mode = 'mask' | 'restore'
-type Page = 'vault' | 'settings' | null
+type Page = 'vault' | 'proxy' | 'settings' | null
 type Handlers = { copy?: () => void; paste?: () => void; clear?: () => void; maskSelection?: () => void }
 
 export default function App() {
@@ -25,10 +26,11 @@ export default function App() {
 }
 
 // The window is two panes: input on the left under the Mask / Restore tabs,
-// the result on the right with its Copy button. Vault and Settings are pages
-// opened from the menu (⌘3, ⌘,).
+// the result on the right with its Copy button. Vault, Local Proxy and
+// Settings are pages opened from the menu (⌘3, ⌘4, ⌘,).
 function Shell() {
   const { t, adopt } = useI18n()
+  const toast = useToast()
   const [status, setStatus] = useState<Status | null>(null)
   const [mode, setMode] = useState<Mode>('mask')
   const [page, setPage] = useState<Page>(null)
@@ -57,7 +59,7 @@ function Shell() {
     last.current = { name, at: now }
     const { mode, page } = where.current
     if (name === 'mask' || name === 'restore') { show(name); return }
-    if (name === 'vault' || name === 'settings') { setPage(name); return }
+    if (name === 'vault' || name === 'proxy' || name === 'settings') { setPage(name); return }
     if (page) return // the editing commands belong to the two panes
     const h = handlers.current[mode]
     switch (name) {
@@ -70,8 +72,17 @@ function Shell() {
 
   useEffect(() => onEvent('menu', act), [act])
   useEffect(() => onEvent('language', (use, pref) => adopt(use, pref)), [adopt])
+  // the proxy stopped or could not start without the user asking (at launch,
+  // or when changed rules restarted it)
+  const tRef = useRef(t)
+  tRef.current = t
+  useEffect(() => onEvent('proxy:error', (code: ProxyError | '') => {
+    if (!code) return
+    const p = tRef.current.proxy
+    toast({ kind: 'error', title: p.stopped, sub: p.errors[code] ?? code }, 8000)
+  }), [toast])
   useEffect(() => {
-    const keys: Record<string, string> = { '1': 'mask', '2': 'restore', '3': 'vault', ',': 'settings', Enter: 'copy', k: 'clear', m: 'mask-selection' }
+    const keys: Record<string, string> = { '1': 'mask', '2': 'restore', '3': 'vault', '4': 'proxy', ',': 'settings', Enter: 'copy', k: 'clear', m: 'mask-selection' }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && where.current.page && !document.querySelector('.modal')) { setPage(null); return }
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return
@@ -112,10 +123,10 @@ function Shell() {
   return (
     <div className={cls}>
       <div className="titlebar">
-        {status.ready && (['vault', 'settings'] as const).map((p) => {
+        {status.ready && (['vault', 'proxy', 'settings'] as const).map((p) => {
           const name = t.shell.titles[p][0]
-          const tip = `${name} ${p === 'vault' ? '⌘3' : '⌘,'}`
-          const Icon = p === 'vault' ? IconVault : IconSettings
+          const tip = `${name} ${{ vault: '⌘3', proxy: '⌘4', settings: '⌘,' }[p]}`
+          const Icon = { vault: IconVault, proxy: IconProxy, settings: IconSettings }[p]
           return (
             <button key={p} type="button" className={'tb-btn' + (page === p ? ' on' : '')} aria-label={name} aria-pressed={page === p}
               data-tip={tip} onClick={() => setPage(page === p ? null : p)}>
@@ -144,7 +155,9 @@ function Shell() {
               <button className="btn sm ghost" onClick={() => setPage(null)}><IconArrowLeft size={13} /> {t.shell.back}</button>
               <h1>{t.shell.titles[page][0]}</h1>
             </header>
-            {page === 'vault' ? <VaultView status={status} changed={refresh} /> : <SettingsView status={status} changed={refresh} onOpenVault={() => setPage('vault')} />}
+            {page === 'vault' ? <VaultView status={status} changed={refresh} />
+              : page === 'proxy' ? <ProxyView />
+              : <SettingsView status={status} changed={refresh} onOpenVault={() => setPage('vault')} />}
           </div>
         )}
       </>}

@@ -54,6 +54,14 @@ export function Preview(arg1) {
   return window['go']['main']['App']['Preview'](arg1);
 }
 
+export function ProxyEnv() {
+  return window['go']['main']['App']['ProxyEnv']();
+}
+
+export function ProxyStatus() {
+  return window['go']['main']['App']['ProxyStatus']();
+}
+
 export function ReadClipboard() {
   return window['go']['main']['App']['ReadClipboard']();
 }
@@ -90,10 +98,22 @@ export function SetPolicy(arg1) {
   return window['go']['main']['App']['SetPolicy'](arg1);
 }
 
+export function SetProxyPort(arg1) {
+  return window['go']['main']['App']['SetProxyPort'](arg1);
+}
+
 export function SetSettings(arg1) {
   return window['go']['main']['App']['SetSettings'](arg1);
 }
 
+export function StartProxy() {
+  return window['go']['main']['App']['StartProxy']();
+}
+
 export function Status() {
   return window['go']['main']['App']['Status']();
+}
+
+export function StopProxy() {
+  return window['go']['main']['App']['StopProxy']();
 }

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
-import { api } from './api'
+import { api, ProxyError } from './api'
 
 // The UI in English and Chinese. Strings live here as one typed object per
 // language; a key missing from one language is a type error.
@@ -34,7 +34,8 @@ const en = {
       restore: ['Restore', "Put the real values back into the agent's reply"],
       vault: ['Vault', 'Placeholders and their encrypted values on this Mac'],
       settings: ['Settings', 'Behaviour, security and detection boundaries'],
-    } as Record<'mask' | 'restore' | 'vault' | 'settings', [string, string]>,
+      proxy: ['Local Proxy', 'Mask what LLM clients send, restore what comes back'],
+    } as Record<'mask' | 'restore' | 'vault' | 'settings' | 'proxy', [string, string]>,
     back: 'Back',
   },
 
@@ -124,6 +125,44 @@ const en = {
     thisMapping: 'this mapping',
     copyPh: 'Copy placeholder',
     deleteMapping: 'Delete mapping',
+  },
+
+  proxy: {
+    title: 'Local proxy',
+    enable: 'Run the local proxy',
+    enableTip: 'Starts with Rmask while it is on',
+    off: 'Off',
+    working: 'Working…',
+    listening: (a: string) => `Listening on ${a}`,
+    port: 'Port',
+    portTip: '1024–65535, on 127.0.0.1 only',
+    apply: 'Apply',
+    baseUrl: 'Base URL',
+    env: 'Environment for LLM clients',
+    copyEnv: 'Copy',
+    explain: "Only requests sent to this address are masked; anything a client sends elsewhere is not. Clients keep using their own API keys, which Rmask passes to the provider unchanged and never stores.",
+    counters: 'Since Rmask started',
+    requests: 'Requests',
+    forwarded: 'Forwarded and restored',
+    rejected: 'Refused or failed',
+    masked: 'Values masked',
+    restored: 'Placeholders restored',
+    notFound: 'Placeholders not found',
+    stopped: 'The local proxy is off',
+    errors: {
+      port_in_use: 'The port is used by another program. Choose another port.',
+      listen_failed: "Couldn't listen on this port.",
+      locked: "Another copy of Rmask is using the proxy's data folder.",
+      key_unavailable: "The proxy's key couldn't be read. If macOS asked for Keychain access, allow it and try again.",
+      key_material: "The proxy's key material can't be opened with its key. Nothing was changed.",
+      key_missing: "The proxy's key material is missing while mappings exist. Nothing was changed.",
+      store_unreadable: "The proxy's mapping journal is damaged. Nothing was changed.",
+      policy_unavailable: "The detection rules can't be read, so the proxy doesn't run.",
+      policy_rejected: "The proxy refuses these rules: a never-mask value looks like a credential.",
+      data_dir: "The proxy's data folder couldn't be opened.",
+      start_failed: "The proxy couldn't start.",
+      stop_failed: "The proxy stopped, but its mapping journal may not have closed cleanly.",
+    } as Record<ProxyError, string>,
   },
 
   settings: {
@@ -228,7 +267,8 @@ const en = {
     coverageTitle: 'What detection covers',
     notesTitle: 'Security',
     notes: [
-      ['Processing', 'On this Mac only. Rmask makes no network requests and has no analytics.'],
+      ['Processing', 'On this Mac. Rmask has no analytics and makes no network requests of its own; only the local proxy, when you turn it on, sends masked requests on to the AI provider.'],
+      ['Local proxy data', 'local/ in the data folder: mappings encrypted, with their own key kept apart from the vault key'],
       ['Vault file', 'vault.bin — AES-256-GCM, owner-only file'],
       ['Word lists and rules', 'Encrypted with the same key as the vault, in policy.bin'],
       ['Never stored', "The text you paste, the agent's reply, and the restored result"],
@@ -271,6 +311,7 @@ const zh: Messages = {
       restore: ['还原', '把真实值放回 Agent 的回复中'],
       vault: ['映射库', '本机保存的占位符及其加密值'],
       settings: ['设置', '行为、安全与检测范围'],
+      proxy: ['本地代理', '为 LLM 客户端发出的请求脱敏，并还原返回的内容'],
     },
     back: '返回',
   },
@@ -361,6 +402,44 @@ const zh: Messages = {
     thisMapping: '这条映射',
     copyPh: '复制占位符',
     deleteMapping: '删除映射',
+  },
+
+  proxy: {
+    title: '本地代理',
+    enable: '运行本地代理',
+    enableTip: '开启后随 Rmask 启动',
+    off: '已关闭',
+    working: '处理中…',
+    listening: (a) => `正在监听 ${a}`,
+    port: '端口',
+    portTip: '1024–65535，仅监听 127.0.0.1',
+    apply: '应用',
+    baseUrl: 'Base URL',
+    env: 'LLM 客户端的环境变量',
+    copyEnv: '复制',
+    explain: '只有发到这个地址的请求会被脱敏，客户端发往其他地址的内容不受保护。客户端继续使用自己的 API Key，Rmask 原样转交给服务商，不保存。',
+    counters: '自 Rmask 启动以来',
+    requests: '请求',
+    forwarded: '已转发并还原',
+    rejected: '被拒绝或失败',
+    masked: '脱敏的值',
+    restored: '还原的占位符',
+    notFound: '未找到的占位符',
+    stopped: '本地代理已关闭',
+    errors: {
+      port_in_use: '端口已被其他程序占用，请换一个端口。',
+      listen_failed: '无法监听这个端口。',
+      locked: '另一个 Rmask 正在使用代理的数据目录。',
+      key_unavailable: '无法读取代理的密钥。如果 macOS 请求钥匙串访问，请允许后重试。',
+      key_material: '代理的密钥材料无法用其密钥打开，未做任何改动。',
+      key_missing: '代理的密钥材料缺失，但映射仍在，未做任何改动。',
+      store_unreadable: '代理的映射日志已损坏，未做任何改动。',
+      policy_unavailable: '检测规则无法读取，代理不会运行。',
+      policy_rejected: '代理拒绝这套规则：某个“从不脱敏”的值看起来是凭据。',
+      data_dir: '无法打开代理的数据目录。',
+      start_failed: '代理无法启动。',
+      stop_failed: '代理已停止，但映射日志可能没有正常关闭。',
+    },
   },
 
   settings: {
@@ -465,7 +544,8 @@ const zh: Messages = {
     coverageTitle: '检测范围',
     notesTitle: '安全',
     notes: [
-      ['处理位置', '仅在这台 Mac 上。Rmask 不发起任何网络请求，没有统计。'],
+      ['处理位置', '在这台 Mac 上。Rmask 没有统计，自己不发起网络请求；只有你打开本地代理后，它会把脱敏后的请求转发给 AI 服务商。'],
+      ['本地代理数据', '数据目录下的 local/：映射加密保存，密钥与映射库密钥分开存放'],
       ['映射库文件', 'vault.bin，AES-256-GCM 加密，仅所有者可读写'],
       ['词表与规则', '用映射库同一把钥匙加密保存在 policy.bin'],
       ['从不保存', '你粘贴的原文、Agent 的回复和还原结果'],
@@ -505,6 +585,7 @@ const zhErrors: Record<string, string> = {
   "couldn't clear the vault": '无法清空映射库',
   'invalid clipboard delay': '无效的剪贴板清除时长',
   'invalid language': '无效的语言',
+  'invalid port': '无效的端口',
   "couldn't move the unreadable vault aside": '无法移走无法读取的映射库文件',
   "couldn't write to the clipboard": '无法写入剪贴板',
   'the vault key is not in the Keychain': '钥匙串中没有映射库密钥',
@@ -533,6 +614,10 @@ const zhErrors: Record<string, string> = {
   'read the vault key from the Keychain': '从钥匙串读取映射库密钥',
   'store the vault key in the Keychain': '把映射库密钥存入钥匙串',
   'remove the old vault key from the Keychain': '从钥匙串移除旧的映射库密钥',
+  'the local proxy key is not in the Keychain': '钥匙串中没有本地代理的密钥',
+  'read the local proxy key from the Keychain': '从钥匙串读取本地代理的密钥',
+  'store the local proxy key in the Keychain': '把本地代理的密钥存入钥匙串',
+  'remove the old local proxy key from the Keychain': '从钥匙串移除旧的本地代理密钥',
 }
 const zhErrorPatterns: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^detector (\S+) failed$/, (m) => `检测器 ${m[1]} 出错`],

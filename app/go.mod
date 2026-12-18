@@ -33,10 +33,18 @@ require (
 	golang.org/x/net v0.60.0 // indirect
 	golang.org/x/sys v0.48.0 // indirect
 	golang.org/x/text v0.42.0 // indirect
+	rmask/llm v0.0.0 // indirect
 )
 
 // replace github.com/wailsapp/wails/v2 v2.17.1 => /Users/chuhaonan/go/pkg/mod
 
-require rmask/core v0.0.0
+require (
+	rmask/core v0.0.0
+	rmask/local v0.0.0
+)
 
 replace rmask/core => ../core
+
+replace rmask/llm => ../llm
+
+replace rmask/local => ../local

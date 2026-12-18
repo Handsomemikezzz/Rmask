@@ -47,3 +47,4 @@ export const IconEraser = (p: P) => <S {...p}><path d="M9.5 2.75 13.25 6.5 7.5 1
 export const IconCursor = (p: P) => <S {...p}><path d="M3.5 2.75h9M3.5 13.25h9M8 2.75v10.5" /></S>
 export const IconArrowLeft = (p: P) => <S {...p}><path d="M13 8H3M7 4L3 8l4 4" /></S>
 export const IconSwap = (p: P) => <S {...p}><path d="M2.5 5.5h11M10.5 2.5l3 3-3 3M13.5 10.5h-11M5.5 7.5l-3 3 3 3" /></S>
+export const IconProxy = (p: P) => <S {...p}><rect x="5.25" y="4.25" width="5.5" height="7.5" rx="1.5" /><path d="M1.75 8h3.5M10.75 8h3.5M12.25 6l2 2-2 2" /></S>

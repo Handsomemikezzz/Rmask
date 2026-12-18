@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -13,15 +14,15 @@ import (
 // item are never touched.
 func scratchKeychain(t *testing.T) {
 	t.Helper()
-	svc, acc := keychainService, keychainAccount
-	keychainService, keychainAccount = "dev.rmask.vault.test", "vault-key-test"
+	svc, acc, kek := keychainService, keychainAccount, localKEKAccount
+	keychainService, keychainAccount, localKEKAccount = "dev.rmask.vault.test", "vault-key-test", "local-kek-test"
 	done, err := useTestKeychain(filepath.Join(t.TempDir(), "test.keychain-db"), "rmask-test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		done()
-		keychainService, keychainAccount = svc, acc
+		keychainService, keychainAccount, localKEKAccount = svc, acc, kek
 	})
 }
 
@@ -63,5 +64,41 @@ func TestNewKeyIsOpen(t *testing.T) {
 	k, err := newKeyProvider("", true).Key()
 	if err != nil || len(k) != 32 || !isOpen(t) {
 		t.Fatalf("new key: %v, open %v", err, isOpen(t))
+	}
+}
+
+// The local proxy's KEK is its own item: made only when asked to create,
+// never in place of a missing one, opened up like the vault key, and apart
+// from the vault key (ResetVault deletes that one only).
+func TestLocalKEKItem(t *testing.T) {
+	scratchKeychain(t)
+	if _, err := (keychainKEK{}).KEK(false); !errors.Is(err, errKEKMissing) {
+		t.Fatalf("missing KEK: %v", err)
+	}
+	if _, err := kekItem().get(); !errors.Is(err, errKEKMissing) {
+		t.Fatal("a KEK was made without create")
+	}
+	k1, err := (keychainKEK{}).KEK(true)
+	if err != nil || len(k1) != 32 {
+		t.Fatalf("new KEK: %v", err)
+	}
+	if open, err := kekItem().isOpen(); err != nil || !open {
+		t.Fatalf("the KEK item is not open to other builds: %v", err)
+	}
+	k2, err := (keychainKEK{}).KEK(true) // create with one there: the same key
+	if err != nil || !bytes.Equal(k1, k2) {
+		t.Fatalf("the KEK changed: %v", err)
+	}
+	if _, err := kcGet(); !errors.Is(err, errKeyMissing) {
+		t.Fatal("the KEK is readable as the vault key")
+	}
+	if _, err := newKeyProvider("", true).Key(); err != nil {
+		t.Fatal(err)
+	}
+	if err := resetKey(""); err != nil {
+		t.Fatal(err)
+	}
+	if k3, err := (keychainKEK{}).KEK(false); err != nil || !bytes.Equal(k1, k3) {
+		t.Fatalf("resetting the vault key touched the KEK: %v", err)
 	}
 }

@@ -46,30 +46,42 @@ type App struct {
 	clipCount int64
 	clipTimer *time.Timer
 	clipUntil time.Time
+
+	proxy *proxyManager // the local proxy (proxy.go); has its own locks
 }
 
 // Settings are the app's preferences; they hold nothing sensitive.
 type Settings struct {
 	ClipboardClearSeconds int    `json:"clipboardClearSeconds"`
 	Language              string `json:"language"` // "", "en" or "zh"; "" follows the system
+	// The local proxy: whether it runs with the app, and its loopback port
+	// (0 means defaultProxyPort). Set with StartProxy, StopProxy and
+	// SetProxyPort, never with SetSettings.
+	ProxyEnabled bool `json:"proxyEnabled"`
+	ProxyPort    int  `json:"proxyPort"`
 }
 
 var errInvalidLanguage = errors.New("invalid language")
 
 func NewApp() *App {
-	return &App{pending: map[string]string{}, settings: Settings{ClipboardClearSeconds: 60}}
+	return &App{pending: map[string]string{}, settings: Settings{ClipboardClearSeconds: 60}, proxy: newProxyManager()}
 }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.dataDir = dataDir()
 	a.loadSettings()
 	a.openVault(false)
+	a.mu.Unlock()
+	// in the background: the window should not wait for the proxy's key
+	// and journal
+	go a.resumeProxy()
 }
 
 func (a *App) shutdown(context.Context) {
+	// before taking mu: a proxy start in progress may be waiting for it
+	a.shutdownProxy()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	// a restored secret left on the clipboard by Rmask goes with it
@@ -190,6 +202,7 @@ func (a *App) RetryOpen() Status {
 	a.mu.Lock()
 	a.openVault(false)
 	a.mu.Unlock()
+	go a.resumeProxy() // it needs the rules, which need the vault's key
 	return a.Status()
 }
 
@@ -217,6 +230,10 @@ func (a *App) ResetVault() (Status, error) {
 	a.openVault(true)
 	a.pending = map[string]string{}
 	a.mu.Unlock()
+	// the rules were set aside with the old key: a running proxy takes the
+	// new ones, a proxy left on but not running may start now
+	a.requestProxyRestart()
+	go a.resumeProxy()
 	return a.Status(), nil
 }
 
@@ -622,8 +639,17 @@ func (a *App) GetPolicy() (policy.Config, error) {
 }
 
 // SetPolicy cleans up, checks and saves the rules, then returns what was
-// saved. If anything fails nothing changes.
+// saved. If anything fails nothing changes. A running local proxy is
+// restarted in the background with the saved rules.
 func (a *App) SetPolicy(c policy.Config) (policy.Config, error) {
+	saved, err := a.setPolicy(c)
+	if err == nil {
+		a.requestProxyRestart()
+	}
+	return saved, err
+}
+
+func (a *App) setPolicy(c policy.Config) (policy.Config, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.vault == nil {
@@ -645,6 +671,15 @@ func (a *App) SetPolicy(c policy.Config) (policy.Config, error) {
 // ResetPolicy moves an unreadable policy.bin aside (kept, renamed) and starts
 // again from the defaults.
 func (a *App) ResetPolicy() (policy.Config, error) {
+	saved, err := a.resetPolicy()
+	if err == nil {
+		a.requestProxyRestart()
+		go a.resumeProxy() // a proxy left on could not start without rules
+	}
+	return saved, err
+}
+
+func (a *App) resetPolicy() (policy.Config, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.vault == nil {
@@ -703,6 +738,9 @@ func (a *App) loadSettings() {
 	if json.Unmarshal(b, &s) == nil && s.ClipboardClearSeconds >= 0 && s.ClipboardClearSeconds <= 3600 {
 		if !validLanguage(s.Language) {
 			s.Language = ""
+		}
+		if s.ProxyPort != 0 && (s.ProxyPort < minProxyPort || s.ProxyPort > maxProxyPort) {
+			s.ProxyPort = 0
 		}
 		a.settings = s
 	}

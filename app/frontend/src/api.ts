@@ -75,7 +75,30 @@ export type Policy = {
   rules: CustomRule[]
 }
 export type UnreadableFile = { name: string; size: number; modTime: string } // an old file set aside; name only, never a path
-export type Settings = { clipboardClearSeconds: number; language: '' | 'en' | 'zh' }
+// proxyEnabled and proxyPort are changed only with StartProxy, StopProxy and SetProxyPort
+export type Settings = { clipboardClearSeconds: number; language: '' | 'en' | 'zh'; proxyEnabled: boolean; proxyPort: number }
+
+// The local proxy (proxy.go). Stable error codes; i18n.tsx has a text for each.
+export type ProxyError =
+  | 'port_in_use' | 'listen_failed' | 'locked' | 'key_unavailable' | 'key_material' | 'key_missing'
+  | 'store_unreadable' | 'policy_unavailable' | 'policy_rejected' | 'data_dir' | 'start_failed' | 'stop_failed'
+export type ProxyStats = {
+  requests: number
+  forwarded: number
+  rejected: Record<string, number> | null // by stable code
+  masked: Record<string, number> | null // by kind
+  restored: number
+  notFound: number
+}
+export type ProxyStatus = {
+  enabled: boolean // the saved choice: run while the app runs
+  running: boolean
+  busy: boolean // starting, stopping or restarting
+  address: string // host:port while running, else ''
+  port: number // the configured port
+  error: '' | ProxyError
+  stats: ProxyStats // since the app started; counts only, never values
+}
 
 type Go = {
   Status(): Promise<Status>
@@ -100,6 +123,11 @@ type Go = {
   SetPolicy(p: Policy): Promise<Policy> // the backend normalises it; on error nothing changed
   ResetPolicy(): Promise<Policy>
   Preview(text: string): Promise<Analysis> // like Analyze, with no side effects
+  ProxyStatus(): Promise<ProxyStatus>
+  StartProxy(): Promise<ProxyStatus> // a failure is in .error
+  StopProxy(): Promise<ProxyStatus>
+  SetProxyPort(port: number): Promise<ProxyStatus> // rejects 'invalid port'; a running proxy moves
+  ProxyEnv(): Promise<string> // two export lines, no secrets
   ReadClipboard(): Promise<string>
   CopyText(s: string): Promise<void>
 }

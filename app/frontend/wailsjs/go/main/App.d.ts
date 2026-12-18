@@ -31,6 +31,10 @@ export function ListVault():Promise<Array<vault.Summary>>;
 
 export function Preview(arg1:string):Promise<engine.Analysis>;
 
+export function ProxyEnv():Promise<string>;
+
+export function ProxyStatus():Promise<main.ProxyStatus>;
+
 export function ReadClipboard():Promise<string>;
 
 export function ResetPolicy():Promise<policy.Config>;
@@ -49,6 +53,12 @@ export function SetLimit(arg1:number):Promise<Array<vault.Summary>>;
 
 export function SetPolicy(arg1:policy.Config):Promise<policy.Config>;
 
+export function SetProxyPort(arg1:number):Promise<main.ProxyStatus>;
+
 export function SetSettings(arg1:main.Settings):Promise<main.Settings>;
 
+export function StartProxy():Promise<main.ProxyStatus>;
+
 export function Status():Promise<main.Status>;
+
+export function StopProxy():Promise<main.ProxyStatus>;

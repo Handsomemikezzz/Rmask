@@ -234,7 +234,7 @@ const same = (a: CustomRule, b: CustomRule) => a.name === b.name && a.kind === b
 // ---- layout ---------------------------------------------------------------
 
 /** A titled card. A disabled group is a disabled fieldset, which disables every control inside. */
-function Group({ title, action, disabled, children }: { title: string; action?: React.ReactNode; disabled?: boolean; children: React.ReactNode }) {
+export function Group({ title, action, disabled, children }: { title: string; action?: React.ReactNode; disabled?: boolean; children: React.ReactNode }) {
   return (
     <fieldset className="st-group" disabled={disabled}>
       <div className="st-head"><h2>{title}</h2>{action}</div>
@@ -243,7 +243,7 @@ function Group({ title, action, disabled, children }: { title: string; action?: 
   )
 }
 
-function Row({ label, tip, note, children }: { label: string; tip?: string; note?: string; children: React.ReactNode }) {
+export function Row({ label, tip, note, children }: { label: string; tip?: string; note?: string; children: React.ReactNode }) {
   return (
     <div className="st-row">
       <div className="st-label"><span>{label}</span>{tip && <InfoTip text={tip} />}</div>
