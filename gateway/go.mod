@@ -6,6 +6,7 @@ require (
 	github.com/redis/go-redis/v9 v9.7.3
 	gopkg.in/yaml.v3 v3.0.1
 	rmask/core v0.0.0
+	rmask/llm v0.0.0
 )
 
 require (
@@ -14,3 +15,5 @@ require (
 )
 
 replace rmask/core => ../core
+
+replace rmask/llm => ../llm

@@ -2,30 +2,21 @@
 package authn
 
 import (
-	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
-	"rmask/gateway/internal/keys"
+	"rmask/llm/identity"
 )
 
-var (
-	ErrUnauthenticated = errors.New("authn: invalid or missing virtual key")
-	ErrIdentity        = errors.New("authn: invalid identity")
-)
+var ErrUnauthenticated = errors.New("authn: invalid or missing virtual key")
 
-type Principal struct {
-	Tenant      string
-	PrincipalID string
-	Roles       []string
-	KeyID       string
-}
+// Principal is the trusted identity a virtual key resolves to.
+type Principal = identity.Principal
+
 type Credential struct {
 	Hash      [32]byte
 	Principal Principal
@@ -34,20 +25,20 @@ type Authenticator struct{ credentials []Credential }
 
 func New(entries []Credential) (*Authenticator, error) {
 	if len(entries) == 0 {
-		return nil, ErrIdentity
+		return nil, identity.ErrIdentity
 	}
 	a := &Authenticator{credentials: make([]Credential, len(entries))}
 	seen := make(map[[32]byte]bool)
 	for i, c := range entries {
 		p := c.Principal
-		normalized, err := NormalizeIdentity(p.PrincipalID)
-		if err != nil || normalized == "" || normalized != p.PrincipalID || !ValidLabel(p.Tenant) || !ValidLabel(p.KeyID) || seen[c.Hash] || c.Hash == ([32]byte{}) {
-			return nil, ErrIdentity
+		normalized, err := identity.NormalizeIdentity(p.PrincipalID)
+		if err != nil || normalized == "" || normalized != p.PrincipalID || !identity.ValidLabel(p.Tenant) || !identity.ValidLabel(p.KeyID) || seen[c.Hash] || c.Hash == ([32]byte{}) {
+			return nil, identity.ErrIdentity
 		}
 		seen[c.Hash] = true
 		for _, role := range p.Roles {
-			if !ValidLabel(role) {
-				return nil, ErrIdentity
+			if !identity.ValidLabel(role) {
+				return nil, identity.ErrIdentity
 			}
 		}
 		c.Principal.Roles = append([]string(nil), p.Roles...)
@@ -88,37 +79,4 @@ func (a *Authenticator) Authenticate(header http.Header) (Principal, error) {
 	p := a.credentials[match].Principal
 	p.Roles = append([]string(nil), p.Roles...)
 	return p, nil
-}
-
-// ValidLabel validates identifiers used as trusted metadata or Redis key components.
-func ValidLabel(s string) bool {
-	if len(s) == 0 || len(s) > 64 {
-		return false
-	}
-	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
-			return false
-		}
-	}
-	return true
-}
-
-func NormalizeIdentity(value string) (string, error) {
-	if len(value) > 256 || !utf8.ValidString(value) || strings.ContainsFunc(value, unicode.IsControl) {
-		return "", ErrIdentity
-	}
-	return strings.TrimSpace(value), nil
-}
-func ComputeScopeID(key keys.Key, principalID, sessionKey string) (string, error) {
-	principal, err := NormalizeIdentity(principalID)
-	if err != nil || principal == "" {
-		return "", ErrIdentity
-	}
-	session, err := NormalizeIdentity(sessionKey)
-	if err != nil {
-		return "", err
-	}
-	mac := hmac.New(sha256.New, key[:])
-	_, _ = mac.Write(keys.EncodeLengthPrefixed(principal, session))
-	return hex.EncodeToString(mac.Sum(nil)), nil
 }

@@ -15,10 +15,12 @@ import (
 	"time"
 
 	"rmask/core/engine"
-	"rmask/gateway/internal/audit"
-	"rmask/gateway/internal/authn"
 	"rmask/gateway/internal/config"
-	"rmask/gateway/internal/store"
+	"rmask/gateway/internal/redisstore"
+	"rmask/llm/audit"
+	"rmask/llm/filter"
+	"rmask/llm/identity"
+	"rmask/llm/store"
 )
 
 // chatEcho answers a Chat Completions request with the (masked) content of
@@ -112,7 +114,7 @@ func TestControlHeadersForwarding(t *testing.T) {
 		got.Get("Authorization") != "" || got.Get("X-Api-Key-Extra") != "" {
 		t.Fatalf("Anthropic controls not forwarded as expected: %v", got)
 	}
-	if code := send("/v1/messages", nil); code != 200 || upstream().Get("Anthropic-Version") != defaultAnthropicVersion ||
+	if code := send("/v1/messages", nil); code != 200 || upstream().Get("Anthropic-Version") != filter.DefaultAnthropicVersion ||
 		upstream().Get("Anthropic-Beta") != "" {
 		t.Fatal("anthropic-version default was not applied")
 	}
@@ -291,7 +293,7 @@ func TestReplicasShareOneRedisScope(t *testing.T) {
 	const replicas, rounds = 6, 4
 	handlers := make([]*Handler, replicas)
 	for i := range handlers {
-		handlers[i] = handlerFor(t, cfg, store.NewRedis(redisClient(t, addr), cfg.Store), io.Discard)
+		handlers[i] = handlerFor(t, cfg, redisstore.NewRedis(redisClient(t, addr), cfg.Store), io.Discard)
 	}
 	var wg sync.WaitGroup
 	failures := make(chan string, replicas*rounds)
@@ -332,7 +334,7 @@ func (c *countingStore) RenewLease(ctx context.Context, s store.Scope, id string
 	return c.Store.RenewLease(ctx, s, id, ttl)
 }
 func (c *countingStore) ReleaseLease(ctx context.Context, s store.Scope, id string) error {
-	if r, ok := c.Store.(leaseReleaser); ok {
+	if r, ok := c.Store.(store.LeaseReleaser); ok {
 		return r.ReleaseLease(ctx, s, id)
 	}
 	return nil
@@ -460,7 +462,7 @@ func TestSteadyRestoresKeepScopeVersion(t *testing.T) {
 				cfg.Tenants["tenant-test"] = tenant
 				db := create(t, cfg.Store)
 				h := handlerFor(t, cfg, db, io.Discard)
-				id, err := authn.ComputeScopeID(tenant.Keys.TenantScopeHMACKey(), "principal-a", "")
+				id, err := identity.ComputeScopeID(tenant.Keys.TenantScopeHMACKey(), "principal-a", "")
 				if err != nil {
 					t.Fatal(err)
 				}

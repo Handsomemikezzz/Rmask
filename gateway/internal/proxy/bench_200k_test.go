@@ -23,11 +23,13 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"rmask/core/engine"
-	"rmask/gateway/internal/audit"
 	"rmask/gateway/internal/authn"
 	"rmask/gateway/internal/config"
-	"rmask/gateway/internal/keys"
-	"rmask/gateway/internal/store"
+	"rmask/gateway/internal/redisstore"
+	"rmask/llm/audit"
+	"rmask/llm/identity"
+	"rmask/llm/keys"
+	"rmask/llm/store"
 )
 
 // TestBench200kScope measures the gateway against real Redis with a scope of
@@ -56,7 +58,7 @@ func TestBench200kScope(t *testing.T) {
 	up := httptest.NewServer(chatEcho(t, nil))
 	defer up.Close()
 	cfg := benchConfig(t, up.URL, tenants)
-	db := store.NewRedis(client, cfg.Store)
+	db := redisstore.NewRedis(client, cfg.Store)
 	ctx := context.Background()
 
 	var peakHeap atomic.Uint64
@@ -243,7 +245,7 @@ func fillScope(t *testing.T, db store.Store, cfg *config.Config, tenant, n int) 
 	t.Helper()
 	ctx := context.Background()
 	ten := cfg.Tenants[fmt.Sprintf("bench-%d", tenant)]
-	id, err := authn.ComputeScopeID(ten.Keys.TenantScopeHMACKey(), "bench-principal", "")
+	id, err := identity.ComputeScopeID(ten.Keys.TenantScopeHMACKey(), "bench-principal", "")
 	if err != nil {
 		t.Fatal(err)
 	}

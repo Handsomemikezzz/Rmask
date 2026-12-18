@@ -18,10 +18,11 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"rmask/gateway/internal/audit"
 	"rmask/gateway/internal/config"
 	"rmask/gateway/internal/proxy"
-	"rmask/gateway/internal/store"
+	"rmask/gateway/internal/redisstore"
+	"rmask/llm/audit"
+	"rmask/llm/store"
 )
 
 func main() { os.Exit(run()) }
@@ -75,10 +76,10 @@ func run() int {
 		check, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := client.Ping(check).Err()
 		if err == nil {
-			err = store.ValidateRedis(check, client)
+			err = redisstore.ValidateRedis(check, client)
 		}
 		cancel()
-		if errors.Is(err, store.ErrRedisDeployment) {
+		if errors.Is(err, redisstore.ErrRedisDeployment) {
 			fmt.Fprintln(os.Stderr, "gateway: Redis must be 7.4 or later with maxmemory-policy noeviction and appendonly yes")
 			return 1
 		}
@@ -86,7 +87,7 @@ func run() int {
 			fmt.Fprintln(os.Stderr, "gateway: Redis is unavailable")
 			return 1
 		}
-		db = store.NewRedis(client, cfg.Store)
+		db = redisstore.NewRedis(client, cfg.Store)
 	default:
 		fmt.Fprintln(os.Stderr, "gateway: configuration validation failed")
 		return 1

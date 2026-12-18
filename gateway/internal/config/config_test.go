@@ -13,10 +13,10 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"rmask/gateway/internal/authn"
-	"rmask/gateway/internal/authz"
-	"rmask/gateway/internal/keys"
-	"rmask/gateway/internal/known"
-	"rmask/gateway/internal/store"
+	"rmask/llm/authz"
+	"rmask/llm/keys"
+	"rmask/llm/known"
+	"rmask/llm/store"
 )
 
 func fixture(t *testing.T) string {

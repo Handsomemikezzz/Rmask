@@ -24,12 +24,14 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"rmask/core/engine"
-	"rmask/gateway/internal/audit"
 	"rmask/gateway/internal/authn"
 	"rmask/gateway/internal/config"
-	"rmask/gateway/internal/keys"
-	"rmask/gateway/internal/protocol"
-	"rmask/gateway/internal/store"
+	"rmask/gateway/internal/redisstore"
+	"rmask/llm/audit"
+	"rmask/llm/identity"
+	"rmask/llm/keys"
+	"rmask/llm/protocol"
+	"rmask/llm/store"
 )
 
 const (
@@ -106,7 +108,7 @@ type createStore func(*testing.T, store.Options) store.Store
 
 func newRedis(t *testing.T, o store.Options) store.Store {
 	t.Helper()
-	return store.NewRedis(redisClient(t, startRedisServer(t)), o)
+	return redisstore.NewRedis(redisClient(t, startRedisServer(t)), o)
 }
 
 // redisClient connects to a test server and checks it passes the gateway's
@@ -123,7 +125,7 @@ func redisClient(t *testing.T, addr string) *redis.Client {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if err := store.ValidateRedis(ctx, client); err != nil {
+	if err := redisstore.ValidateRedis(ctx, client); err != nil {
 		t.Fatalf("test Redis fails the deployment preflight: %v", err)
 	}
 	return client
@@ -468,7 +470,7 @@ func (f *faultStore) RenewLease(ctx context.Context, s store.Scope, id string, t
 	return f.Store.RenewLease(ctx, s, id, ttl)
 }
 func (f *faultStore) ReleaseLease(ctx context.Context, s store.Scope, id string) error {
-	if releaser, ok := f.Store.(leaseReleaser); ok {
+	if releaser, ok := f.Store.(store.LeaseReleaser); ok {
 		return releaser.ReleaseLease(ctx, s, id)
 	}
 	return nil
@@ -664,7 +666,7 @@ func TestLeaseReleaseAndAbort(t *testing.T) {
 			t.Fatal("lease loss yielded a normal termination or partial arguments")
 		}
 		tenant := cfg.Tenants["tenant-test"]
-		id, err := authn.ComputeScopeID(tenant.Keys.TenantScopeHMACKey(), "principal-a", "")
+		id, err := identity.ComputeScopeID(tenant.Keys.TenantScopeHMACKey(), "principal-a", "")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -19,12 +19,13 @@ import (
 
 	"rmask/core/engine"
 	"rmask/core/policy"
-	"rmask/gateway/internal/audit"
-	"rmask/gateway/internal/authn"
 	"rmask/gateway/internal/config"
-	"rmask/gateway/internal/keys"
-	"rmask/gateway/internal/protocol"
-	"rmask/gateway/internal/store"
+	"rmask/gateway/internal/redisstore"
+	"rmask/llm/audit"
+	"rmask/llm/identity"
+	"rmask/llm/keys"
+	"rmask/llm/protocol"
+	"rmask/llm/store"
 )
 
 // sentValue is missed by the rules in plain prose and found as a field value.
@@ -200,7 +201,7 @@ func send(t *testing.T, h *Handler, name, key, body string) {
 func sendIn(t *testing.T, h *Handler, name, key, session, body string) {
 	t.Helper()
 	r := invoke(h, pathFor(name), body, key, session, "")
-	h.sentWG.Wait()
+	h.filter.Wait()
 	if r.Code != 200 {
 		t.Fatalf("request failed with %d: %s", r.Code, r.Body.String())
 	}
@@ -231,7 +232,7 @@ func memoBackends(t *testing.T, test func(t *testing.T, db store.Store, raw func
 	t.Run("Redis", func(t *testing.T) {
 		addr := startRedisServer(t)
 		client := redisClient(t, addr)
-		db := store.NewRedis(client, store.Options{})
+		db := redisstore.NewRedis(client, store.Options{})
 		test(t, db, func() [][]byte {
 			ctx := context.Background()
 			var out [][]byte
@@ -283,7 +284,7 @@ func TestSentMemoKeepsHistoryAsSent(t *testing.T) {
 
 				send1 := func(texts ...string) []string {
 					r := invoke(h, route.path, sentBody(route.name, nil, texts...), key, session, "")
-					h.sentWG.Wait()
+					h.filter.Wait()
 					if r.Code != 200 {
 						t.Fatalf("status %d", r.Code)
 					}
@@ -469,7 +470,7 @@ func TestSentMemoRebindingFallsBack(t *testing.T) {
 	// A new mapping store where that id now holds another value.
 	fresh := store.NewMemory(cfg.Store)
 	ring := cfg.Tenants["tenant-test"].Keys
-	scopeID, err := authn.ComputeScopeID(ring.TenantScopeHMACKey(), "principal-a", "")
+	scopeID, err := identity.ComputeScopeID(ring.TenantScopeHMACKey(), "principal-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,57 +532,5 @@ func TestSentMemoFaultsMaskAsNew(t *testing.T) {
 			}
 			assertPrivate(t, log.String())
 		})
-	}
-}
-
-// The residual checks are waived only for replayed nodes: a value left as
-// written in new text is still refused.
-func TestSentMemoVerifyStillCatchesNewText(t *testing.T) {
-	a := adapterFor(protocol.Chat)
-	r, err := a.DecodeRequest([]byte(sentBody(protocol.Chat, nil, sentPlain, sentAgain)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	o := newOverlay()
-	placeholder := engine.Format("PASSWORD", "12ab34cd")
-	o.insert("12ab34cd", placeholder, sentValue)
-	p := &requestPlan{values: map[string]candidate{sentValue: {kind: "PASSWORD"}}, seeds: map[string]candidate{},
-		forced: map[string]bool{}}
-	var at []int
-	original := make([]string, len(r.Nodes))
-	for i, n := range r.Nodes {
-		original[i] = n.Value
-		if n.Writable && n.KeyName == "content" {
-			at = append(at, i)
-		}
-	}
-	if len(at) != 2 {
-		t.Fatal("fixture has two message texts")
-	}
-	memo := &sentState{key: keys.Key{7}, found: make([]*sentRecord, len(r.Nodes)), replayed: make([]bool, len(r.Nodes))}
-	memo.found[at[0]] = &sentRecord{digest: keys.SentOutputDigest(keys.Key{7}, sentPlain)}
-	memo.replayed[at[0]] = true
-	check := func(second string, m *sentState) error {
-		r.Nodes[at[0]].Value, r.Nodes[at[1]].Value = sentPlain, second
-		body, err := a.EncodeRequest(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return verify(a, r, p, o, original, body, m)
-	}
-	if err := check(strings.Replace(sentAgain, sentValue, placeholder, 1), memo); err != nil {
-		t.Fatalf("a replayed node with the value as sent was refused: %v", err)
-	}
-	if err := check(sentAgain, memo); err != engine.ErrUnsafe {
-		t.Fatal("a value left as written in new text passed verification")
-	}
-	if err := check(strings.Replace(sentAgain, sentValue, placeholder, 1), nil); err != engine.ErrUnsafe {
-		t.Fatal("without a replay the value as written in history passed verification")
-	}
-	tampered := *memo
-	tampered.found = make([]*sentRecord, len(r.Nodes))
-	tampered.found[at[0]] = &sentRecord{digest: keys.SentOutputDigest(keys.Key{7}, "something else")}
-	if err := check(strings.Replace(sentAgain, sentValue, placeholder, 1), &tampered); err != engine.ErrUnsafe {
-		t.Fatal("a replayed node that differs from its record passed verification")
 	}
 }

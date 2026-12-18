@@ -16,8 +16,9 @@ import (
 	"rmask/core/engine"
 	"rmask/core/policy"
 	"rmask/gateway/internal/config"
-	"rmask/gateway/internal/protocol"
-	"rmask/gateway/internal/store"
+	"rmask/gateway/internal/redisstore"
+	"rmask/llm/protocol"
+	"rmask/llm/store"
 )
 
 // P1-1: the memo lives in one container per principal, so a client opening
@@ -30,7 +31,7 @@ func TestSentMemoBoundedPerPrincipal(t *testing.T) {
 	cfg := testConfig(t, server.URL)
 	cfg.Store.Sent = store.SentOptions{MaxEntries: 1000, MaxBytes: 4096, TTL: time.Hour}
 	client := redisClient(t, startRedisServer(t))
-	db := store.NewRedis(client, cfg.Store)
+	db := redisstore.NewRedis(client, cfg.Store)
 	var log bytes.Buffer
 	h := sentHandler(t, cfg, db, nil, &log)
 
@@ -109,7 +110,7 @@ func (f *memoCommitFault) Commit(ctx context.Context, s store.Scope, r store.Com
 }
 
 func (f *memoCommitFault) ReleaseLease(ctx context.Context, s store.Scope, id string) error {
-	if r, ok := f.Store.(leaseReleaser); ok {
+	if r, ok := f.Store.(store.LeaseReleaser); ok {
 		return r.ReleaseLease(ctx, s, id)
 	}
 	return nil
@@ -255,7 +256,7 @@ func TestSentMemoWrittenOnlyAfterUpstreamAccepts(t *testing.T) {
 			var log bytes.Buffer
 			h := sentHandler(t, cfg, store.NewMemory(cfg.Store), nil, &log)
 			r := invoke(h, pathFor(protocol.Chat), sentBody(protocol.Chat, nil, sentPlain), testKey, "", "")
-			h.sentWG.Wait()
+			h.filter.Wait()
 			if r.Code == 200 {
 				t.Fatal("fixture: the first upstream call should fail")
 			}

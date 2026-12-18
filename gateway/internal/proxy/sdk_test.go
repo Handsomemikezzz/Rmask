@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"rmask/core/engine"
-	"rmask/gateway/internal/store"
+	"rmask/llm/store"
 )
 
 func TestSDKReplay(t *testing.T) {

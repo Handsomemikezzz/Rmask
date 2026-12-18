@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,10 +22,12 @@ import (
 	"rmask/core/engine"
 	"rmask/core/policy"
 	"rmask/gateway/internal/authn"
-	"rmask/gateway/internal/authz"
-	"rmask/gateway/internal/keys"
-	"rmask/gateway/internal/known"
-	"rmask/gateway/internal/store"
+	"rmask/llm/authz"
+	"rmask/llm/filter"
+	"rmask/llm/identity"
+	"rmask/llm/keys"
+	"rmask/llm/known"
+	"rmask/llm/store"
 )
 
 var (
@@ -53,13 +54,14 @@ type Limits struct {
 }
 
 func defaults(l Limits) (Limits, error) {
+	d := filter.DefaultLimits()
 	for _, x := range []struct {
 		field    *int
 		fallback int
 	}{
-		{&l.RequestBytes, 32 << 20}, {&l.DecodedBytes, 64 << 20}, {&l.NodeBytes, engine.MaxInput},
-		{&l.OutputBytes, 64 << 20}, {&l.ResponseBytes, 64 << 20}, {&l.EventBytes, 1 << 20},
-		{&l.ToolBytes, 4 << 20}, {&l.Concurrency, 32},
+		{&l.RequestBytes, d.RequestBytes}, {&l.DecodedBytes, d.DecodedBytes}, {&l.NodeBytes, d.NodeBytes},
+		{&l.OutputBytes, d.OutputBytes}, {&l.ResponseBytes, d.ResponseBytes}, {&l.EventBytes, d.EventBytes},
+		{&l.ToolBytes, d.ToolBytes}, {&l.Concurrency, 32},
 	} {
 		if *x.field < 0 {
 			return Limits{}, ErrConfig
@@ -110,6 +112,59 @@ type routeFile struct {
 	Protocol      string `yaml:"protocol"`
 	CredentialEnv string `yaml:"credential_env"`
 }
+
+// restoreFile is the YAML form of authz.Config (gateway-plan §5.4). A match
+// value may be a single string or a non-empty list of strings.
+type restoreFile struct {
+	Default authz.Action `yaml:"default"`
+	Rules   []ruleFile   `yaml:"rules"`
+}
+type ruleFile struct {
+	Match  matchFile      `yaml:"match"`
+	Where  authz.Position `yaml:"where"`
+	Action authz.Action   `yaml:"action"`
+}
+type matchFile struct {
+	Role      values `yaml:"role"`
+	Principal values `yaml:"principal"`
+	KeyID     values `yaml:"key_id"`
+	Endpoint  values `yaml:"endpoint"`
+	Tool      values `yaml:"tool"`
+}
+
+// values permits either a scalar or a non-empty sequence in YAML and JSON.
+type values []string
+
+func (v *values) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode && n.Tag == "!!str" {
+		*v = values{n.Value}
+		return nil
+	}
+	if n.Kind != yaml.SequenceNode || len(n.Content) == 0 {
+		return authz.ErrRules
+	}
+	out := make(values, len(n.Content))
+	for i, item := range n.Content {
+		if item.Kind != yaml.ScalarNode || item.Tag != "!!str" {
+			return authz.ErrRules
+		}
+		out[i] = item.Value
+	}
+	*v = out
+	return nil
+}
+
+func (r restoreFile) config() authz.Config {
+	c := authz.Config{Default: r.Default, Rules: make([]authz.Rule, len(r.Rules))}
+	for i, rule := range r.Rules {
+		m := rule.Match
+		c.Rules[i] = authz.Rule{Where: rule.Where, Action: rule.Action, Match: authz.Match{
+			Role: authz.Values(m.Role), Principal: authz.Values(m.Principal), KeyID: authz.Values(m.KeyID),
+			Endpoint: authz.Values(m.Endpoint), Tool: authz.Values(m.Tool)}}
+	}
+	return c
+}
+
 type credentialFile struct {
 	KeyID       string   `yaml:"key_id"`
 	Hash        string   `yaml:"hash"`
@@ -125,7 +180,7 @@ type tenantFile struct {
 	VirtualKeys               []credentialFile `yaml:"virtual_keys"`
 	Upstreams                 []routeFile      `yaml:"upstreams"`
 	Policy                    yaml.Node        `yaml:"policy"`
-	Restore                   authz.Config     `yaml:"restore"`
+	Restore                   restoreFile      `yaml:"restore"`
 	OnUnscannedMedia          string           `yaml:"on_unscanned_media"`
 	RemaskRestoredShortValues bool             `yaml:"remask_restored_short_values"`
 	Capacity                  int              `yaml:"capacity"`
@@ -246,7 +301,7 @@ func Load(ctx context.Context, in io.Reader) (*Config, error) {
 		Store: store.Options{Tenants: make(map[string]store.Retention), MaxValueBytes: k.MaxValueBytes, Sent: sent}}
 	var credentials []authn.Credential
 	for _, src := range spec.Tenants {
-		if !authn.ValidLabel(src.ID) || len(src.VirtualKeys) == 0 || len(src.Upstreams) == 0 {
+		if !identity.ValidLabel(src.ID) || len(src.VirtualKeys) == 0 || len(src.Upstreams) == 0 {
 			return nil, ErrConfig
 		}
 		if _, exists := cfg.Tenants[src.ID]; exists {
@@ -265,7 +320,7 @@ func Load(ctx context.Context, in io.Reader) (*Config, error) {
 				return nil, ErrConfig
 			}
 			seen[v.KeyID] = true
-			principal, e := authn.NormalizeIdentity(v.PrincipalID)
+			principal, e := identity.NormalizeIdentity(v.PrincipalID)
 			if e != nil {
 				return nil, ErrConfig
 			}
@@ -307,7 +362,7 @@ func loadTenant(ctx context.Context, p keys.KeyProvider, src tenantFile) (Tenant
 	if t.Limits, err = defaults(src.Limits); err != nil {
 		return Tenant{}, err
 	}
-	if t.Restore, err = authz.Compile(src.Restore); err != nil {
+	if t.Restore, err = authz.Compile(src.Restore.config()); err != nil {
 		return Tenant{}, err
 	}
 	if t.Policy, err = compilePolicy(src.Policy); err != nil {
@@ -332,7 +387,7 @@ func loadTenant(ctx context.Context, p keys.KeyProvider, src tenantFile) (Tenant
 	protocols := make(map[string]bool)
 	for _, r := range src.Upstreams {
 		u, err := url.Parse(r.URL)
-		if err != nil || !authn.ValidLabel(r.ID) || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		if err != nil || !identity.ValidLabel(r.ID) || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
 			(u.Scheme != "https" && (u.Scheme != "http" || !localHost(u.Hostname()))) {
 			return Tenant{}, ErrConfig
 		}
@@ -386,31 +441,11 @@ func compilePolicy(node yaml.Node) (*policy.Compiled, error) {
 	if err != nil {
 		return nil, ErrConfig
 	}
-	strictConfig := cfg.Clone()
-	strictConfig.Allow = nil
-	strictConfig.Heuristic = false
-	for _, kind := range policy.Kinds() {
-		if !policy.IsCredential(kind) {
-			strictConfig.Kinds[kind] = policy.Off
-		}
-	}
-	strictConfig.Rules = slices.DeleteFunc(strictConfig.Rules, func(r policy.Rule) bool {
-		return !policy.IsCredential(r.Kind)
-	})
-	strict, err := policy.Compile(strictConfig)
-	if err != nil {
+	switch err := filter.CheckPolicy(compiled); {
+	case errors.Is(err, filter.ErrCredentialPolicy):
+		return nil, ErrCredentialPolicy
+	case err != nil:
 		return nil, ErrConfig
-	}
-	for _, v := range cfg.Allow {
-		plan, e := engine.Plan(v, engine.PlanOptions{Options: engine.Options{CompiledPolicy: strict}})
-		if e != nil {
-			return nil, ErrConfig
-		}
-		for _, span := range plan.Spans() {
-			if span.Selected && policy.IsCredential(span.Kind) {
-				return nil, ErrCredentialPolicy
-			}
-		}
 	}
 	return compiled, nil
 }
