@@ -5,7 +5,6 @@ import {
   IconAlert,
   IconArrowRight,
   IconCheck,
-  IconClipboard,
   IconCopy,
   IconEye,
   IconEyeOff,
@@ -66,8 +65,10 @@ export function WorkbenchView({
   const [selection, setSelection] = useState('')
   const [hot, setHot] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
+  const [copiedInput, setCopiedInput] = useState(false)
   const [copiedMask, setCopiedMask] = useState(false)
   const [copiedRestore, setCopiedRestore] = useState(false)
+  const inputCopyTimer = useRef<number | null>(null)
 
   // Mask state
   const [analysis, setAnalysis] = useState<Analysis | null>(null)
@@ -86,6 +87,16 @@ export function WorkbenchView({
 
   // Clear stale highlights and copied states when inputs/mode change
   useEffect(() => { setHot(null) }, [mode])
+  useEffect(() => {
+    setCopiedInput(false)
+    if (inputCopyTimer.current !== null) {
+      window.clearTimeout(inputCopyTimer.current)
+      inputCopyTimer.current = null
+    }
+  }, [text])
+  useEffect(() => () => {
+    if (inputCopyTimer.current !== null) window.clearTimeout(inputCopyTimer.current)
+  }, [])
   useEffect(() => { setCopiedMask(false) }, [text, ignore, include])
   useEffect(() => { setCopiedRestore(false) }, [text])
 
@@ -207,6 +218,21 @@ export function WorkbenchView({
     editor.current?.focus()
   }
 
+  const copyInput = async () => {
+    if (!text) return
+    try {
+      await api.CopyText(text)
+      setCopiedInput(true)
+      if (inputCopyTimer.current !== null) window.clearTimeout(inputCopyTimer.current)
+      inputCopyTimer.current = window.setTimeout(() => {
+        setCopiedInput(false)
+        inputCopyTimer.current = null
+      }, 1500)
+    } catch (e) {
+      toast({ kind: 'error', title: tr.common.nothingCopied, sub: errorText(e) })
+    }
+  }
+
   const clear = () => {
     setText('')
     setIgnore([])
@@ -304,22 +330,27 @@ export function WorkbenchView({
             )}
           </div>
           <div className="pane-tools">
-            <button type="button" className="btn sm ghost" onClick={paste} title={`${wb.pasteBtn} (⌘⇧V)`}>
-              <IconClipboard size={13} />
-              <span>{wb.pasteBtn}</span>
-            </button>
-            {isMask && (
+            {canManualMask && (
               <button
                 type="button"
-                className={'btn sm ' + (canManualMask ? 'soft-accent' : 'ghost')}
-                disabled={!canManualMask}
+                className="btn sm soft-accent"
                 onClick={maskSelection}
-                title={wb.maskSelTip}
+                title="⌘M"
               >
                 <IconSparkle size={13} />
                 <span>{wb.maskSelBtn}</span>
               </button>
             )}
+            <button
+              type="button"
+              className="btn sm ghost"
+              disabled={!text}
+              onClick={copyInput}
+              title={wb.copyInputBtn}
+            >
+              {copiedInput ? <IconCheck size={13} /> : <IconCopy size={13} />}
+              <span>{copiedInput ? tr.common.copied : wb.copyInputBtn}</span>
+            </button>
             <button
               type="button"
               className="btn sm ghost"
@@ -488,7 +519,7 @@ export function WorkbenchView({
             maskError ? (
               <div className="out-note bad"><IconAlert size={16} /><div><b>{mt.failed}</b><br />{maskError}</div></div>
             ) : !text ? (
-              <div className="out-note">{wb.unifiedOutput}</div>
+              <div className="out-empty">{wb.unifiedOutput}</div>
             ) : !freshMask || !analysis ? (
               <div className="out-note"><IconSpinner size={16} /></div>
             ) : (
@@ -516,7 +547,7 @@ export function WorkbenchView({
             restoreError ? (
               <div className="out-note bad"><IconAlert size={16} /><div>{restoreError}</div></div>
             ) : !text ? (
-              <div className="out-note">{wb.unifiedOutput}</div>
+              <div className="out-empty">{wb.unifiedOutput}</div>
             ) : !freshRestore || !view ? (
               <div className="out-note"><IconSpinner size={16} /></div>
             ) : (

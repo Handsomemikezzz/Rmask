@@ -263,7 +263,7 @@ function Shell() {
 
           {page && (
             <main className="main-page">
-              <div className="page-head">
+              <div className={'page-head ' + page}>
                 <h1>{t.shell.titles[page][0]}</h1>
                 <p>{t.shell.titles[page][1]}</p>
               </div>
