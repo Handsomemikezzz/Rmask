@@ -11,12 +11,16 @@ const PORT = { min: 1024, max: 65535 } // the same range as proxy.go
 
 const total = (m: Record<string, number> | null) => Object.values(m ?? {}).reduce((n, x) => n + x, 0)
 
+type Props = {
+  onStatusChange?: (s: ProxyStatus) => void
+}
+
 /**
- * The local proxy page: on/off, port, the environment lines for clients and
- * the counters. The status is polled while the page is open; it holds counts
- * only, never values.
+ * The local proxy dashboard: hero status toggle, port & client environment setup,
+ * and a 2×3 KPI counters grid. The status is polled while the page is open; it
+ * holds counts only, never values.
  */
-export function ProxyView() {
+export function ProxyView({ onStatusChange }: Props) {
   const { t: tr, err } = useI18n()
   const t = tr.proxy
   const toast = useToast()
@@ -24,7 +28,15 @@ export function ProxyView() {
   const [draft, setDraft] = useState<string | null>(null) // the port being typed; null shows the saved one
   const [acting, setActing] = useState(false)
 
-  const load = useCallback(() => { api.ProxyStatus().then(setSt).catch(() => {}) }, [])
+  const sync = useCallback((next: ProxyStatus) => {
+    setSt(next)
+    onStatusChange?.(next)
+  }, [onStatusChange])
+
+  const load = useCallback(() => {
+    api.ProxyStatus().then(sync).catch(() => {})
+  }, [sync])
+
   useEffect(() => {
     load()
     const id = window.setInterval(load, POLL_MS)
@@ -35,7 +47,7 @@ export function ProxyView() {
   const run = async (f: () => Promise<ProxyStatus>) => {
     if (acting) return
     setActing(true)
-    try { setSt(await f()) } catch (e) { fail(e) }
+    try { sync(await f()) } catch (e) { fail(e) }
     setActing(false)
   }
 
@@ -48,9 +60,10 @@ export function ProxyView() {
   const address = st.address || `127.0.0.1:${st.port}`
   const env = `export ANTHROPIC_BASE_URL=http://${address}\nexport OPENAI_BASE_URL=http://${address}/v1`
   const state = busy ? t.working : st.running ? t.listening(st.address) : t.off
+  const stateClass = st.error ? 'err' : st.running ? 'on' : 'off'
   const s = st.stats
   const breakdown = (m: Record<string, number> | null, label: (k: string) => string) =>
-    Object.entries(m ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, n]) => `${label(k)} ${n.toLocaleString('en-US')}`).join(' · ')
+    Object.entries(m ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 3)
 
   const applyPort = () => {
     if (!portOK || portNum === st.port) return
@@ -58,9 +71,12 @@ export function ProxyView() {
   }
   const copyEnv = () => api.ProxyEnv().then((lines) => api.CopyText(lines)).then(() => toast({ kind: 'ok', title: tr.common.copied })).catch(fail)
 
+  const rejectedTop = breakdown(s.rejected, (k) => k)
+  const maskedTop = breakdown(s.masked, (k) => tr.kinds[k] ?? k)
+
   return (
     <div className="page">
-      <div className="st-page">
+      <div className="st-page px-page">
         {st.error && (
           <div className="banner error st-banner" role="alert">
             <IconAlert size={15} />
@@ -68,45 +84,100 @@ export function ProxyView() {
           </div>
         )}
 
+        <section className={`px-hero ${stateClass}`}>
+          <div className="px-hero-info">
+            <div className="px-hero-badge">
+              <span className={`px-dot ${stateClass}`} aria-hidden="true" />
+              <span>{state}</span>
+            </div>
+            <h2>{t.enable}</h2>
+            <p>{t.enableTip}</p>
+          </div>
+          <Switch
+            label={t.enable}
+            on={st.running}
+            disabled={busy}
+            onChange={(on) => run(on ? api.StartProxy : api.StopProxy)}
+          />
+        </section>
+
+        <section className="px-metrics-wrap">
+          <div className="st-head"><h2>{t.counters}</h2></div>
+          <div className="px-metrics">
+            <div className="px-metric">
+              <span className="px-m-label">{t.requests}</span>
+              <span className="px-m-value">{s.requests.toLocaleString('en-US')}</span>
+            </div>
+            <div className="px-metric">
+              <span className="px-m-label">{t.forwarded}</span>
+              <span className="px-m-value safe">{s.forwarded.toLocaleString('en-US')}</span>
+            </div>
+            <div className="px-metric">
+              <span className="px-m-label">{t.rejected}</span>
+              <span className={'px-m-value' + (total(s.rejected) > 0 ? ' danger' : '')}>
+                {total(s.rejected).toLocaleString('en-US')}
+              </span>
+              {rejectedTop.length > 0 && (
+                <div className="px-m-tags">
+                  {rejectedTop.map(([k, n]) => <span key={k} className="px-tag">{k} {n}</span>)}
+                </div>
+              )}
+            </div>
+            <div className="px-metric">
+              <span className="px-m-label">{t.masked}</span>
+              <span className="px-m-value accent">{total(s.masked).toLocaleString('en-US')}</span>
+              {maskedTop.length > 0 && (
+                <div className="px-m-tags">
+                  {maskedTop.map(([k, n]) => <span key={k} className="px-tag">{tr.kinds[k] ?? k} {n}</span>)}
+                </div>
+              )}
+            </div>
+            <div className="px-metric">
+              <span className="px-m-label">{t.restored}</span>
+              <span className="px-m-value">{s.restored.toLocaleString('en-US')}</span>
+            </div>
+            <div className="px-metric">
+              <span className="px-m-label">{t.notFound}</span>
+              <span className={'px-m-value' + (s.notFound > 0 ? ' warn' : '')}>
+                {s.notFound.toLocaleString('en-US')}
+              </span>
+            </div>
+          </div>
+        </section>
+
         <Group title={t.title}>
-          <Row label={t.enable} tip={t.enableTip} note={state}>
-            <Switch label={t.enable} on={st.running} disabled={busy}
-              onChange={(on) => run(on ? api.StartProxy : api.StopProxy)} />
-          </Row>
           <Row label={t.port} tip={t.portTip}>
-            <input className="st-input mono px-port" value={portText} inputMode="numeric" aria-label={t.port} aria-invalid={!portOK}
-              spellCheck={false} autoComplete="off" maxLength={5} disabled={busy}
+            <input
+              className="st-input mono px-port"
+              value={portText}
+              inputMode="numeric"
+              aria-label={t.port}
+              aria-invalid={!portOK}
+              spellCheck={false}
+              autoComplete="off"
+              maxLength={5}
+              disabled={busy}
               onChange={(e) => setDraft(e.target.value.trim())}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') { e.preventDefault(); applyPort() }
                 if (e.key === 'Escape' && draft !== null) { e.preventDefault(); e.stopPropagation(); setDraft(null) }
-              }} />
-            <button className="btn sm" disabled={busy || !portOK || portNum === st.port} onClick={applyPort}>{t.apply}</button>
+              }}
+            />
+            <button type="button" className="btn sm" disabled={busy || !portOK || portNum === st.port} onClick={applyPort}>
+              {t.apply}
+            </button>
           </Row>
           <Row label={t.baseUrl}><span className="st-value mono">http://{address}</span></Row>
           <div className="st-block">
             <div className="st-bhead">
               <div className="st-label"><span>{t.env}</span></div>
               <div className="st-ctrl">
-                <button className="st-link" onClick={copyEnv}><IconCopy size={12} /> {t.copyEnv}</button>
+                <button type="button" className="st-link" onClick={copyEnv}><IconCopy size={12} /> {t.copyEnv}</button>
               </div>
             </div>
             <pre className="px-env">{env}</pre>
           </div>
           <p className="px-explain">{t.explain}</p>
-        </Group>
-
-        <Group title={t.counters}>
-          <Row label={t.requests}><span className="st-value">{s.requests.toLocaleString('en-US')}</span></Row>
-          <Row label={t.forwarded}><span className="st-value">{s.forwarded.toLocaleString('en-US')}</span></Row>
-          <Row label={t.rejected} note={breakdown(s.rejected, (k) => k)}>
-            <span className="st-value">{total(s.rejected).toLocaleString('en-US')}</span>
-          </Row>
-          <Row label={t.masked} note={breakdown(s.masked, (k) => tr.kinds[k] ?? k)}>
-            <span className="st-value">{total(s.masked).toLocaleString('en-US')}</span>
-          </Row>
-          <Row label={t.restored}><span className="st-value">{s.restored.toLocaleString('en-US')}</span></Row>
-          <Row label={t.notFound}><span className="st-value">{s.notFound.toLocaleString('en-US')}</span></Row>
         </Group>
       </div>
     </div>

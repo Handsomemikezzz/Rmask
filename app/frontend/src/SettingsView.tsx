@@ -308,7 +308,7 @@ function RuleForm({ count, onAdd }: { count: number; onAdd: (r: CustomRule) => P
       <div className="st-add">
         <input className="st-input name" value={name} placeholder={t.ruleName} aria-label={t.ruleName} maxLength={RULE.name * 2}
           spellCheck={false} autoComplete="off" onChange={(e) => { setName(e.target.value); setError('') }} onKeyDown={enter} />
-        <Select label={t.ruleKind} value={kind} onChange={setKind} options={KINDS.map((k) => [k, tr.kinds[k] ?? k])} />
+        <Select label={t.ruleKind} value={kind} onChange={setKind} renderIcon={(k) => <KindDot kind={k} />} options={KINDS.map((k) => [k, tr.kinds[k] ?? k])} />
         <Seg label={t.ruleMatch} value={match} onChange={(v) => { setMatch(v); setError('') }}
           options={[{ value: 'prefix', label: t.prefix }, { value: 'regex', label: t.regex }]} />
         <input className="st-input mono pat" value={pattern} aria-label={match === 'regex' ? t.regex : t.prefix}

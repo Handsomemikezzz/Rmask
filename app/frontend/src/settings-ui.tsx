@@ -1,6 +1,6 @@
-import { forwardRef, useImperativeHandle, useRef, useState } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { useT } from './i18n'
-import { IconInfo, IconPlus, IconX } from './icons'
+import { IconCheck, IconInfo, IconPlus, IconX } from './icons'
 
 // Small controls for the Settings page. They use the page's tokens only, so
 // they follow light and dark mode without any colour of their own.
@@ -47,13 +47,124 @@ export function Seg<T extends string | number>({ options, value, onChange, label
   )
 }
 
-/** A native select drawn to match the page. */
-export function Select({ value, onChange, options, label }: { value: string; onChange: (v: string) => void; options: [string, string][]; label: string }) {
+/** A polished macOS-style custom dropdown with keyboard navigation and optional option icons. */
+export function Select({ value, onChange, options, label, renderIcon }: {
+  value: string
+  onChange: (v: string) => void
+  options: [string, string][]
+  label: string
+  renderIcon?: (value: string) => React.ReactNode
+}) {
+  const [open, setOpen] = useState(false)
+  const [openUp, setOpenUp] = useState(false)
+  const [active, setActive] = useState(0)
+  const rootRef = useRef<HTMLSpanElement>(null)
+  const btnRef = useRef<HTMLButtonElement>(null)
+  const optRefs = useRef<(HTMLButtonElement | null)[]>([])
+
+  const selectedIndex = Math.max(0, options.findIndex(([v]) => v === value))
+  const currentLabel = options[selectedIndex]?.[1] ?? value
+
+  const toggleOpen = () => {
+    if (!open && btnRef.current) {
+      const rect = btnRef.current.getBoundingClientRect()
+      setOpenUp(rect.bottom + 240 > window.innerHeight && rect.top > 240)
+      setActive(selectedIndex)
+    }
+    setOpen((v) => !v)
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const onDocDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDocDown)
+    return () => document.removeEventListener('mousedown', onDocDown)
+  }, [open])
+
+  useEffect(() => {
+    if (open) optRefs.current[active]?.focus()
+  }, [open, active])
+
+  const choose = (v: string) => {
+    onChange(v)
+    setOpen(false)
+    btnRef.current?.focus()
+  }
+
+  const onMenuKey = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      setOpen(false)
+      btnRef.current?.focus()
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setActive((i) => (i + 1) % options.length)
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setActive((i) => (i - 1 + options.length) % options.length)
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      setActive(0)
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      setActive(options.length - 1)
+    }
+  }
+
   return (
-    <span className="st-select">
-      <select value={value} aria-label={label} onChange={(e) => onChange(e.target.value)}>
-        {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-      </select>
+    <span className="st-select" ref={rootRef}>
+      <button
+        ref={btnRef}
+        type="button"
+        className={'st-select-btn' + (open ? ' open' : '')}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={label}
+        onClick={toggleOpen}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault()
+            if (!open) toggleOpen()
+          } else if (e.key === 'Escape' && open) {
+            e.preventDefault()
+            e.stopPropagation()
+            setOpen(false)
+          }
+        }}
+      >
+        {renderIcon?.(value)}
+        <span className="st-select-text">{currentLabel}</span>
+        <svg className={'st-select-chev' + (open ? ' open' : '')} width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m3 4.5 3 3 3-3" />
+        </svg>
+      </button>
+      {open && (
+        <ul className={'st-menu' + (openUp ? ' up' : '')} role="listbox" aria-label={label} onKeyDown={onMenuKey}>
+          {options.map(([v, l], i) => {
+            const isSel = v === value
+            return (
+              <li key={v} role="presentation">
+                <button
+                  ref={(el) => { optRefs.current[i] = el }}
+                  type="button"
+                  role="option"
+                  aria-selected={isSel}
+                  className={'st-opt' + (isSel ? ' on' : '')}
+                  onMouseEnter={() => setActive(i)}
+                  onClick={() => choose(v)}
+                >
+                  {renderIcon?.(v)}
+                  <span className="st-opt-text">{l}</span>
+                  {isSel && <IconCheck size={12} className="st-opt-check" />}
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
     </span>
   )
 }
