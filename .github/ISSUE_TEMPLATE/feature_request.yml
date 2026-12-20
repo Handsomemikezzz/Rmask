@@ -1,0 +1,40 @@
+name: Feature Request
+description: Suggest an improvement, rule, or protocol enhancement for Rmask
+title: "[Feature]: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement! Please do **not** include real credentials or private data in examples.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - macOS App
+        - Local Service CLI (`rmask serve`)
+        - Reusable Go Library (`rmask/llm`)
+        - Detection Rules / PII
+        - LLM Protocols (Anthropic / OpenAI / New)
+        - Multi-tenant Gateway (`gateway/`)
+        - Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What problem does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you would like this to work, including any security trade-offs.
+    validations:
+      required: true

@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  go-modules:
+    name: Go (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [core, llm, local, gateway]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+
+      - name: Test (${{ matrix.module }})
+        working-directory: ${{ matrix.module }}
+        run: go test -race ./...
+
+      - name: Vet (${{ matrix.module }})
+        working-directory: ${{ matrix.module }}
+        run: go vet ./...
+
+  frontend:
+    name: Frontend (TypeScript & Build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: app/frontend
+        run: npm ci
+
+      - name: Type check
+        working-directory: app/frontend
+        run: npx tsc --noEmit
+
+      - name: Build
+        working-directory: app/frontend
+        run: npm run build
+
+  app-macos:
+    name: macOS App (Go tests & vet)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/frontend/package-lock.json
+
+      - name: Build frontend assets
+        working-directory: app/frontend
+        run: npm ci && npm run build
+
+      - name: Test (release tags)
+        working-directory: app
+        run: go test -race ./...
+
+      - name: Test (rmaskdev tags)
+        working-directory: app
+        run: go test -race -tags rmaskdev ./...
+
+      - name: Vet
+        working-directory: app
+        run: go vet ./...

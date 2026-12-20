@@ -1,0 +1,53 @@
+name: Bug Report
+description: Report a bug in Rmask (never paste real secrets or vault files)
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Safety reminder:** Never paste real API keys, tokens, passwords, personal data, or the contents of `vault.bin`, `policy.bin`, `keys.json`, `kek.key`, or `mappings.journal`. Use fake/synthetic examples only.
+
+        For security vulnerabilities (masking misses, fail-closed bypasses, exposure), please use **private vulnerability reporting** in the **Security** tab instead of opening a public issue.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - macOS App (Workbench / Vault / Settings)
+        - macOS App (Built-in Local Proxy)
+        - Local Service CLI (`rmask serve`)
+        - Reusable Go Library (`rmask/llm`)
+        - Core Engine (`rmask/core`)
+        - Multi-tenant Reference Gateway (`gateway/`)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including expected vs actual behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction (synthetic data only)
+      description: Steps and fake input snippet to reproduce the issue.
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS version, Go version, client (if using the proxy), and commit SHA.
+      placeholder: "macOS 15.x, Go 1.26.0, commit 91ca605"
+    validations:
+      required: true
