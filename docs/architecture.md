@@ -9,7 +9,7 @@
 | 模块 | 负责 | 不负责 |
 |---|---|---|
 | `core/detect` | 只返回 `Finding{Start, End, Kind, Confidence, …}`（[finding.go](../core/detect/finding.go)）；必须确定性、不保留或记录文本；`KeyedValue` 以键名为上下文评估已解码的整个值（[fields.go](../core/detect/fields.go)，供网关检测 JSON 叶子） | 改写文本、分配占位符 |
-| `core/engine` | 选择脱敏项、合并重叠、分配占位符、生成输出并自检（[`Analyze`](../core/engine/engine.go)、[`verify`](../core/engine/engine.go)）；应用 `Options.Policy` / `Options.CompiledPolicy`（按类别关闭/仅建议、总是脱敏的词与自定义规则、从不脱敏的值，[userpolicy.go](../core/engine/userpolicy.go)）；还原与问题报告（[`Restore`](../core/engine/restore.go)）；不可逆日志清洗 `Redact`。供网关使用的可选能力：`Options.AssignID` 与 `EncodeID`/`CheckID`（[placeholder.go](../core/engine/placeholder.go)）、`Options.ForceKnown`、两阶段 `Plan`/`Render`/`VerifyRendered` 与 `KnownMatcher`（[plan.go](../core/engine/plan.go)）、47 字节有界的 `StreamRestorer`/`RestoreIssued`（[stream_restore.go](../core/engine/stream_restore.go)）；不传这些选项时行为与 App 原有一致 | 持久化；engine 无全局状态，映射经 `Mappings`/`Source` 接口取得 |
+| `core/engine` | 选择脱敏项、合并重叠、分配占位符、生成输出并自检（[`Analyze`](../core/engine/engine.go)、[`verify`](../core/engine/engine.go)）；应用 `Options.Policy` / `Options.CompiledPolicy`（按类别关闭/仅建议、总是脱敏的词与自定义规则、从不脱敏的值，[userpolicy.go](../core/engine/userpolicy.go)）；还原与问题报告（[`Restore`](../core/engine/restore.go)）；不可逆日志清洗 `Redact`。供网关使用的可选能力：`Options.AssignID` 与 `EncodeID`/`CheckID`（[placeholder.go](../core/engine/placeholder.go)）、`Options.ForceKnown`、两阶段 `Plan`/`Render`/`Propagate`/`VerifyRendered`/`NewRenderVerifier` 与 `KnownMatcher`（[plan.go](../core/engine/plan.go)）、47 字节有界的 `StreamRestorer`/`RestoreIssued`（[stream_restore.go](../core/engine/stream_restore.go)）；不传这些选项时行为与 App 原有一致 | 持久化；engine 无全局状态，映射经 `Mappings`/`Source` 接口取得 |
 | `core/policy` | 检测策略的数据、校验（`Validate`）与加密存储（`Store`，`policy.bin`）；`Compile` 生成预编译的只读快照 `Compiled`，可并发使用（[compiled.go](../core/policy/compiled.go)）；错误信息不含词或规则内容 | 应用策略（由 engine 完成）、密钥存放；网关的租户策略存放 |
 | `core/vault` | 映射库唯一权威：加密、原子写、保留策略、冲突拒绝（[vault.go](../core/vault/vault.go)） | 密钥存放（由 `KeyProvider` 提供） |
 | `app/app.go` | UI 可调用的方法（本地代理的方法在 `proxy.go`）；预览期占位符缓存 `pending`；“先落库再复制”的顺序；还原值只在 Go 侧保留；剪贴板定时清除 | 检测和替换逻辑 |
@@ -144,7 +144,7 @@
 
 1. 虚拟 Key 鉴权；控制头白名单校验；请求体解压并检查体积上限；用 Adapter 解码，遇到未知字段或块返回 400；按 D3 策略处理不可扫描媒体。
 2. 计算作用域（`tenant + principal [+ session]`）；如果有 `previous_response_id`，按续接归属校验后继承原作用域。
-3. `mask`：读取已发送文本记录（读失败当作没有记录）→ 读取作用域元数据 → 加载 Known 匹配器 → 对每个节点调用 `engine.Plan` → 跨节点传播（受 1 GiB 扫描预算约束）→ 按盲索引批量读取已有映射和记录引用的 id，对新值派生确定性 ID → 渲染（绑定和输出摘要都成立的节点按记录重发，其余节点按计划渲染）→ `store.Commit`（比对摘要确认结果；结果未知时调用 `CheckCommit`）→ 重新解码请求体并复检（只对重发节点放宽残留检查）。用到记录 id 的提交失败时，重试不再使用记录。上游返回 2xx 之后，后台写记录（失败忽略）。
+3. `mask`：读取已发送文本记录（读失败当作没有记录）→ 读取作用域元数据 → 加载 Known 匹配器 → 对每个节点调用 `engine.Plan` → 用一次构建的多模式匹配器做跨节点传播（受 1 GiB 扫描预算约束）→ 按盲索引批量读取已有映射和记录引用的 id，对新值派生确定性 ID → 渲染（绑定和输出摘要都成立的节点按记录重发，其余节点按计划渲染）→ `store.Commit`（比对摘要确认结果；结果未知时调用 `CheckCommit`）→ 重新解码请求体并复检（只对重发节点放宽残留检查，残留值使用同一多模式匹配器）。用到记录 id 的提交失败时，重试不再使用记录。上游返回 2xx 之后，后台写记录（失败忽略）。
 4. 只有提交已确认、复检也通过，才带着租户托管的上游凭据转发。
 
 失败归属：步骤 1–3 中任一步失败，都直接返回 4xx 或 5xx，不请求上游；已发送文本记录的读写失败除外，它们只让相关节点按正常流程脱敏。证据：`TestFailClosedMediaAndUpstreamErrors`、`TestRoundTripThreeProtocols`、`TestReplicasShareOneRedisScope`、`TestLongSessionReusesManyMappings`、`TestSentMemoFaultsMaskAsNew`。

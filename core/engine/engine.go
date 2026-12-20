@@ -729,7 +729,7 @@ func verify(text string, res *Analysis, m Mappings, forced map[string]bool) erro
 		}
 		selected = append(selected, it.Value)
 	}
-	return verifyRendered(text, res.Output, overlay{mine, m}, selected, forced)
+	return newRenderVerifier(selected, forced).Verify(text, res.Output, overlay{mine, m})
 }
 
 type overlay struct {

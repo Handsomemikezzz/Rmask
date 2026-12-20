@@ -101,6 +101,18 @@ func TestPlanKeyedContextAndCrossNodePropagation(t *testing.T) {
 	}
 }
 
+func TestCrossNodePropagationKeepsShortValueBoundaries(t *testing.T) {
+	const value = "a1b2c3"
+	plan, err := Plan("prefix "+value+" "+value+"x", PlanOptions{Options: Options{Detectors: []detect.Detector{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := plan.WithPropagation([]Known{{Value: value, Kind: detect.KindSecret}}).Spans()
+	if len(got) != 1 || got[0].Value != value || got[0].Start != len("prefix ") {
+		t.Fatalf("short propagated value ignored word boundaries: %+v", got)
+	}
+}
+
 type matcherFunc func(string) ([]KnownMatch, error)
 
 func (fn matcherFunc) Match(text string) ([]KnownMatch, error) { return fn(text) }
@@ -214,5 +226,16 @@ func TestForceKnownKeepsOrdinaryResidualCheck(t *testing.T) {
 	}
 	if err := VerifyRendered("root_fs", "root_fs", newMem(), VerifyOptions{ForceKnown: []string{"root"}}); err != nil {
 		t.Fatalf("a non-repeatable forced value inside a word was rejected: %v", err)
+	}
+}
+
+func TestVerifyRenderedChecksAllSelectedValuesInOnePass(t *testing.T) {
+	selected := []string{"alpha123", "beta456", "gamma789", "delta012"}
+	verifier := NewRenderVerifier(VerifyOptions{Selected: selected})
+	if err := verifier.Verify("safe beta456", "safe beta456", newMem()); err != ErrUnsafe {
+		t.Fatalf("a residual selected value passed verification: %v", err)
+	}
+	if err := verifier.Verify("safe text", "safe text", newMem()); err != nil {
+		t.Fatalf("clean text failed verification: %v", err)
 	}
 }

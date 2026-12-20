@@ -103,21 +103,50 @@ func overlapsTokens(tokens []Token, start, end int) bool {
 // propagated into this node. Use one Known per value with the Kind chosen
 // for the request. For a repeated value, its first entry is used.
 func (p *MaskPlan) WithPropagation(values []Known) *MaskPlan {
-	var extra []span
-	seen := make(map[string]bool)
+	return p.withPropagation(newPropagationMatcher(values))
+}
+
+// Propagate applies one multi-pattern propagation matcher to all plans. The
+// matcher is built once because a request usually contains many logical nodes.
+func Propagate(plans []*MaskPlan, values []Known) []*MaskPlan {
+	matcher := newPropagationMatcher(values)
+	for i, plan := range plans {
+		plans[i] = plan.withPropagation(matcher)
+	}
+	return plans
+}
+
+type propagationMatcher struct {
+	matcher *valueMatcher
+	known   map[string]Known
+}
+
+func newPropagationMatcher(values []Known) *propagationMatcher {
+	known := make(map[string]Known, len(values))
+	patterns := make([]string, 0, len(values))
 	for _, k := range values {
-		v := k.Value
-		if seen[v] || p.ignore[v] || p.Exempts(v) || !repeatable(v) {
+		if _, ok := known[k.Value]; ok || !repeatable(k.Value) {
 			continue
 		}
-		seen[v] = true
-		for _, at := range occurrences(p.text, v, len(v) < 12) {
-			end := at + len(v)
-			if !p.protected(at, end) {
-				extra = append(extra, historicalSpan(at, end, k.Kind, k.Placeholder, "", "propagated", false))
-			}
-		}
+		known[k.Value] = k
+		patterns = append(patterns, k.Value)
 	}
+	return &propagationMatcher{matcher: newValueMatcher(patterns), known: known}
+}
+
+func (p *MaskPlan) withPropagation(propagation *propagationMatcher) *MaskPlan {
+	if propagation == nil || propagation.matcher == nil {
+		return p
+	}
+	var extra []span
+	propagation.matcher.scan(p.text, func(v string, at, end int) bool {
+		if p.ignore[v] || p.Exempts(v) || len(v) < 12 && !wholeAt(p.text, at, v) || p.protected(at, end) {
+			return true
+		}
+		k := propagation.known[v]
+		extra = append(extra, historicalSpan(at, end, k.Kind, k.Placeholder, "", "propagated", false))
+		return true
+	})
 	if len(extra) == 0 {
 		return p
 	}
@@ -279,53 +308,86 @@ type VerifyOptions struct {
 // rules. m must include mappings created by Render in addition to the prior
 // mappings. Inputs are logical text before and after masking.
 func VerifyRendered(input, output string, m Mappings, check VerifyOptions) error {
-	if m == nil {
-		return ErrUnsafe
-	}
-	return verifyRendered(input, output, m, check.Selected, toSet(check.ForceKnown))
+	return NewRenderVerifier(check).Verify(input, output, m)
 }
 
 // forcedAt is where a ForceKnown value is masked: at word boundaries, and
 // also wherever the ordinary residual rule would see it (a repeatable value
 // standing apart from letters and digits), so masking and the residual check
-// in verifyRendered always agree.
+// in RenderVerifier always agree.
 func forcedAt(text string, at int, v string) bool {
 	return wordBounded(text, at, at+len(v)) || repeatable(v) && (len(v) >= 12 || wholeAt(text, at, v))
 }
 
-func verifyRendered(input, output string, m Mappings, selected []string, forced map[string]bool) error {
+// RenderVerifier reuses one residual-value matcher across multiple nodes.
+// Construct it once per request when the same selected values are checked on
+// many logical nodes.
+type RenderVerifier struct {
+	modes   map[string]bool
+	matcher *valueMatcher
+}
+
+// NewRenderVerifier compiles the selected and ForceKnown values into one
+// residual matcher. ForceKnown takes precedence when a value appears in both
+// lists.
+func NewRenderVerifier(check VerifyOptions) *RenderVerifier {
+	return newRenderVerifier(check.Selected, toSet(check.ForceKnown))
+}
+
+func newRenderVerifier(selected []string, forced map[string]bool) *RenderVerifier {
+	modes := make(map[string]bool, len(selected)+len(forced))
+	patterns := make([]string, 0, len(selected)+len(forced))
 	for _, v := range selected {
-		if !forced[v] && HasLeakedValue(output, v, false) {
-			return ErrUnsafe
+		if _, ok := modes[v]; !ok {
+			patterns = append(patterns, v)
 		}
+		modes[v] = false
 	}
-	if len(forced) > 0 {
-		// A forced value gets both residual checks: the word-boundary rule and
-		// the ordinary rule. Both skip existing placeholders, which are kept
-		// as written and may themselves be tracked values.
+	for v := range forced {
+		if _, ok := modes[v]; !ok {
+			patterns = append(patterns, v)
+		}
+		modes[v] = true
+	}
+	return &RenderVerifier{modes: modes, matcher: newValueMatcher(patterns)}
+}
+
+// Verify checks one rendered node using the verifier's compiled residual
+// matcher and the usual restoration invariant.
+func (v *RenderVerifier) Verify(input, output string, m Mappings) error {
+	if m == nil {
+		return ErrUnsafe
+	}
+	if v != nil && v.matcher != nil {
 		protected := FindPlaceholders(output)
-		for v := range forced {
-			if hasForcedLeak(output, v, protected) || hasOrdinaryLeak(output, v, protected) {
-				return ErrUnsafe
+		unsafe := false
+		v.matcher.scan(output, func(value string, start, end int) bool {
+			if v.modes[value] {
+				// A forced value gets both residual checks. Existing
+				// placeholders are exempt from both checks for this mode.
+				if overlapsTokens(protected, start, end) {
+					return true
+				}
+				if wordBounded(output, start, end) || repeatable(value) && (len(value) >= 12 || wholeAt(output, start, value)) {
+					unsafe = true
+					return false
+				}
+				return true
 			}
+			if repeatable(value) && (len(value) >= 12 || wholeAt(output, start, value)) {
+				unsafe = true
+				return false
+			}
+			return true
+		})
+		if unsafe {
+			return ErrUnsafe
 		}
 	}
 	if restoreText(output, m) != restoreText(input, m) {
 		return ErrUnsafe
 	}
 	return nil
-}
-
-func hasOrdinaryLeak(text, value string, protected []Token) bool {
-	if !repeatable(value) {
-		return false
-	}
-	for _, a := range occurrences(text, value, len(value) < 12) {
-		if !overlapsTokens(protected, a, a+len(value)) {
-			return true
-		}
-	}
-	return false
 }
 
 // HasLeakedValue applies the same residual-value rules used by Render.

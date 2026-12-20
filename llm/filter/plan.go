@@ -150,9 +150,8 @@ func buildPlans(r *protocol.Request, compiled *policy.Compiled, matcher engine.K
 	if int64(len(repeated))*int64(total) > maxScanBytes {
 		return nil, errLarge
 	}
+	engine.Propagate(p.plans, repeated)
 	for i, plan := range p.plans {
-		plan = plan.WithPropagation(repeated)
-		p.plans[i] = plan
 		for _, s := range plan.Spans() {
 			if !s.Selected {
 				continue
@@ -397,18 +396,20 @@ func verify(a protocol.Adapter, r *protocol.Request, p *requestPlan, o *overlay,
 		}
 	}
 	check := engine.VerifyOptions{Selected: selected, ForceKnown: sortedKeys(p.forced)}
+	verifier := engine.NewRenderVerifier(check)
+	emptyVerifier := engine.NewRenderVerifier(engine.VerifyOptions{})
 	for i, n := range decoded.Nodes {
 		expected := r.Nodes[i]
-		nodeCheck := check
+		nodeVerifier := verifier
 		if memo != nil && memo.replayed[i] {
 			if !expected.Writable || !memo.matches(i, n.Value) {
 				return engine.ErrUnsafe
 			}
-			nodeCheck = engine.VerifyOptions{}
+			nodeVerifier = emptyVerifier
 		}
 		if n.Value != expected.Value || n.Path != expected.Path || n.KeyName != expected.KeyName ||
 			n.JSONType != expected.JSONType || n.Writable != expected.Writable || n.ScanOnly != expected.ScanOnly ||
-			engine.VerifyRendered(original[i], n.Value, o, nodeCheck) != nil {
+			nodeVerifier.Verify(original[i], n.Value, o) != nil {
 			return engine.ErrUnsafe
 		}
 	}
