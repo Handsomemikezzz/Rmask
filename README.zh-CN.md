@@ -60,7 +60,7 @@ support_email: "alice@example.com"
 ## 为什么选择 Rmask
 
 - **失败安全（Fail Closed）**：检测器报错、自检不通过（`Restore(output) != Restore(input)` 或残留已脱敏值）、规则文件损坏或映射落盘失败时，App 不输出不复制，本地代理直接拒绝请求，绝不把明文放行给上游。
-- **保护 Prompt 缓存命中率**：针对多轮对话做了四项保护——原地 JSON 字节补丁（不重排不重序列化）、作用域内确定性 HMAC 占位符、透传 `cache_control` / `prompt_cache_retention`（`prompt_cache_key` 替换为作用域固定假名），以及**已发送文本备忘（Sent-Text Memo）**按上次发出形态重放历史前缀。
+- **保护 Prompt 缓存命中率**：针对多轮对话做了四项保护——原地 JSON 字节补丁（不重排不重序列化）、作用域内确定性 HMAC 占位符、透传 `cache_control` / `prompt_cache_retention`（`prompt_cache_key` 替换为作用域固定假名），以及 **已发送文本备忘**（Sent-Text Memo），按上次发出形态重放历史前缀。
 - **日志、审计与统计零明文**：审计记录与 App 本地 SQLite 统计（`stats.db`）只存次数、内置类别（自定义规则折叠为 `OTHER`）和固定原因码，绝不记录密钥原值、占位符或自定义规则名。
 - **一套零依赖核心，四种使用方式**：仅依赖 Go 标准库的 `rmask/core` 同时驱动 macOS 桌面端、独立 CLI 代理 `rmask serve`、可嵌入 Go 库 `rmask/llm` 和多租户 Redis 参考网关 `gateway/`。
 - **100% Local-first**：零统计遥测、零远程资源（`default-src 'self'` CSP）。本地代理关闭（默认）时，桌面端不监听任何端口、不发起任何网络请求。
@@ -69,8 +69,8 @@ support_email: "alice@example.com"
 
 | 统一工作台（自动识别脱敏 / 还原） | 内置本地代理（SQLite 历史统计与 SVG 趋势） |
 | :---: | :---: |
-| <img src="docs/assets/workbench-zh.png" alt="Rmask 工作台（中文）" width="100%"> | <img src="docs/assets/proxy-zh.png" alt="Rmask 本地代理（中文）" width="100%"> |
-| 左右双栏实时对照：左侧高亮敏感项、支持选中手动脱敏（`⌘M`），右侧输出占位符并可点击切换保留/脱敏，粘贴含占位符文本自动切至还原（`⌘1` / `⌘2`）。 | 默认关闭，开启后监听 `127.0.0.1:8787`；提供「今日 / 近 7 天 / 近 30 天 / 全部」统计、纯 SVG 每日趋势图与可复制的客户端环境变量。 |
+| <img src="docs/assets/workbench-zh.png" alt="Rmask 工作台（中文）" width="410"> | <img src="docs/assets/proxy-zh.png" alt="Rmask 本地代理（中文）" width="410"> |
+| 双栏高亮与占位符实时对照，支持选中手动脱敏（`⌘M`）与粘贴自动切换还原。 | 默认关闭，开启后监听 `127.0.0.1:8787`，含今日/7天/30天/全部统计与 SVG 趋势图。 |
 
 ## 工作原理
 
@@ -223,26 +223,26 @@ make gateway   # 构建 gateway/build/rmask-gateway
 ## 架构
 
 ```text
-core/                      rmask/core（Go 1.24，仅标准库）
-  detect/                  Detector 接口、规则、PII、熵启发式
-  engine/                  Analyze（脱敏 + 自检）、Restore、Redact、有界流式还原
-  vault/                   AES-256-GCM 单文件加密库、KeyProvider、LRU 保留策略
-  policy/                  检测策略与加密 policy.bin 存储
-llm/                       rmask/llm（Go 1.24，仅标准库 + core）
-  protocol/                Anthropic Messages、OpenAI Chat / Responses 适配器（白名单、原地补丁）
-  filter/                  Begin → Txn → RestoreBody/RestoreStream、CheckPolicy、已发送文本备忘
-  store/                   Store / SentStore 契约、内存实现、storetest/ 契约测试集
+core/                 rmask/core（Go 1.24，仅标准库）
+  detect/             Detector 接口、规则、PII、熵启发式
+  engine/             Analyze、Restore、Redact、有界流式还原
+  vault/              AES-256-GCM 单文件加密库、KeyProvider、LRU
+  policy/             检测策略与加密 policy.bin 存储
+llm/                  rmask/llm（Go 1.24，仅标准库 + core）
+  protocol/           Anthropic、OpenAI Chat / Responses 适配器
+  filter/             Begin → Txn → RestoreBody/Stream、文本备忘
+  store/              Store 契约、内存实现、storetest/ 契约测试
   identity/ authz/ keys/ known/ audit/ httpshell/
-local/                     rmask/local（Go 1.24，仅标准库 + core + llm）
-  service.go handler.go keys.go stats.go   回环 HTTP 服务、Host/Origin 校验、凭据透传、OnEvent 回调
-  internal/filestore/      追加式加密映射日志 + 已发送文本备忘
-  cmd/rmask/               CLI：rmask serve、rmask env
-app/                       rmask/app（Go 1.26，Wails v2.17）
-  app.go proxy.go stats.go menu.go keychain_darwin.go clipboard_darwin.go devkey.go
-  internal/statsdb/        纯 Go SQLite 每日统计（modernc.org/sqlite，fail-open、零明文）
-  frontend/                React 19 + TypeScript + Vite 7（严格 CSP、中英双语）
-gateway/                   rmask/gateway（Go 1.24，go-redis + yaml.v3）
-  cmd/rmask-gateway/       多租户参考服务（要求 Redis ≥ 7.4）
+local/                rmask/local（Go 1.24，仅标准库 + core + llm）
+  service.go handler.go keys.go stats.go   回环 HTTP 与 OnEvent 回调
+  internal/filestore/ 追加式加密映射日志 + 已发送文本备忘
+  cmd/rmask/          CLI：rmask serve、rmask env
+app/                  rmask/app（Go 1.26，Wails v2.17）
+  app.go proxy.go stats.go menu.go keychain_darwin.go clipboard_darwin.go
+  internal/statsdb/   纯 Go SQLite 每日统计（fail-open、零明文）
+  frontend/           React 19 + TS + Vite 7（严格 CSP、中英双语）
+gateway/              rmask/gateway（Go 1.24，go-redis + yaml.v3）
+  cmd/rmask-gateway/  多租户参考服务（要求 Redis >= 7.4）
   internal/proxy/ redisstore/ authn/ config/
 ```
 

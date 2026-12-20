@@ -69,8 +69,8 @@ support_email: "alice@example.com"
 
 | Unified Workbench (Auto Mask / Restore) | Built-in Local Proxy (SQLite Stats & SVG Trend) |
 | :---: | :---: |
-| <img src="docs/assets/workbench-en.png" alt="Rmask Workbench (English)" width="100%"> | <img src="docs/assets/proxy-en.png" alt="Rmask Local Proxy (English)" width="100%"> |
-| Side-by-side input/output with live inline highlights, clickable keep/mask chips, contextual selection masking (`⌘M`), and automatic placeholder detection (`⌘1` / `⌘2`). | Optional `127.0.0.1:8787` proxy (off by default) with `Today` / `7 days` / `30 days` / `All time` counters, pure-SVG daily trend chart, and copyable client env vars. |
+| <img src="docs/assets/workbench-en.png" alt="Rmask Workbench (English)" width="410"> | <img src="docs/assets/proxy-en.png" alt="Rmask Local Proxy (English)" width="410"> |
+| Side-by-side highlights, clickable keep/mask chips, selection masking (`⌘M`), and auto placeholder detection. | Optional `127.0.0.1:8787` proxy (off by default) with daily/7d/30d/all counters and pure-SVG trend chart. |
 
 ## How It Works
 
@@ -223,26 +223,26 @@ Requires **Redis ≥ 7.4** with `maxmemory-policy noeviction` and `appendonly ye
 ## Architecture
 
 ```text
-core/                      rmask/core (Go 1.24, stdlib only)
-  detect/                  Detector interface, rules, PII, entropy heuristic
-  engine/                  Analyze (mask + self-check), Restore, Redact, bounded streaming restore
-  vault/                   AES-256-GCM encrypted single-file vault, KeyProvider, LRU retention
-  policy/                  Detection rules & encrypted policy.bin storage
-llm/                       rmask/llm (Go 1.24, stdlib + core only)
-  protocol/                Anthropic Messages, OpenAI Chat & Responses adapters (allowlists, JSON patching)
-  filter/                  Begin → Txn → RestoreBody/RestoreStream, CheckPolicy, sent-text memo
-  store/                   Store & SentStore contracts, MemoryStore, storetest/ contract suite
+core/                 rmask/core (Go 1.24, stdlib only)
+  detect/             Detector interface, rules, PII, entropy heuristic
+  engine/             Analyze, Restore, Redact, bounded streaming restore
+  vault/              AES-256-GCM single-file vault, KeyProvider, LRU
+  policy/             Detection rules & encrypted policy.bin storage
+llm/                  rmask/llm (Go 1.24, stdlib + core only)
+  protocol/           Anthropic, OpenAI Chat & Responses adapters
+  filter/             Begin → Txn → RestoreBody/Stream, sent-text memo
+  store/              Store contracts, MemoryStore, storetest/ suite
   identity/ authz/ keys/ known/ audit/ httpshell/
-local/                     rmask/local (Go 1.24, stdlib + core + llm only)
-  service.go handler.go keys.go stats.go   Loopback HTTP service, Host/Origin checks, credential passthrough, OnEvent hook
-  internal/filestore/      Append-only encrypted mapping journal + sent-text memo
-  cmd/rmask/               CLI: rmask serve, rmask env
-app/                       rmask/app (Go 1.26, Wails v2.17)
-  app.go proxy.go stats.go menu.go keychain_darwin.go clipboard_darwin.go devkey.go
-  internal/statsdb/        Pure-Go SQLite daily proxy stats (modernc.org/sqlite, fail-open, zero secrets)
-  frontend/                React 19 + TypeScript + Vite 7 (strict CSP, bilingual EN/ZH UI)
-gateway/                   rmask/gateway (Go 1.24, go-redis + yaml.v3)
-  cmd/rmask-gateway/       Multi-tenant reference server (Redis ≥ 7.4 required)
+local/                rmask/local (Go 1.24, stdlib + core + llm only)
+  service.go handler.go keys.go stats.go   Loopback HTTP & OnEvent hook
+  internal/filestore/ Append-only encrypted journal + sent-text memo
+  cmd/rmask/          CLI: rmask serve, rmask env
+app/                  rmask/app (Go 1.26, Wails v2.17)
+  app.go proxy.go stats.go menu.go keychain_darwin.go clipboard_darwin.go
+  internal/statsdb/   Pure-Go SQLite daily stats (fail-open, no secrets)
+  frontend/           React 19 + TS + Vite 7 (strict CSP, EN/ZH UI)
+gateway/              rmask/gateway (Go 1.24, go-redis + yaml.v3)
+  cmd/rmask-gateway/  Multi-tenant reference server (Redis >= 7.4)
   internal/proxy/ redisstore/ authn/ config/
 ```
 
