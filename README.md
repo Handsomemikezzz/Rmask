@@ -67,10 +67,17 @@ support_email: "alice@example.com"
 
 ## Screenshots
 
-| Unified Workbench (Auto Mask / Restore) | Built-in Local Proxy (SQLite Stats & SVG Trend) |
-| :---: | :---: |
-| <img src="docs/assets/workbench-en.png" alt="Rmask Workbench (English)" width="410"> | <img src="docs/assets/proxy-en.png" alt="Rmask Local Proxy (English)" width="410"> |
-| Side-by-side highlights, clickable keep/mask chips, selection masking (`⌘M`), and auto placeholder detection. | Optional `127.0.0.1:8787` proxy (off by default) with daily/7d/30d/all counters and pure-SVG trend chart. |
+**Unified Workbench (Auto Mask / Restore)** — side-by-side highlights, clickable keep/mask chips, contextual selection masking (`⌘M`), and automatic placeholder detection (`⌘1` / `⌘2`).
+
+<p align="center">
+  <img src="docs/assets/workbench-en.png" alt="Rmask Workbench (English)" width="820">
+</p>
+
+**Built-in Local Proxy (SQLite Stats & SVG Trend)** — optional `127.0.0.1:8787` proxy (off by default) with `Today` / `7 days` / `30 days` / `All time` counters, pure-SVG daily trend chart, and copyable client env vars.
+
+<p align="center">
+  <img src="docs/assets/proxy-en.png" alt="Rmask Local Proxy (English)" width="820">
+</p>
 
 ## How It Works
 

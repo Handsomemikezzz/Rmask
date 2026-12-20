@@ -67,10 +67,17 @@ support_email: "alice@example.com"
 
 ## 界面预览
 
-| 统一工作台（自动识别脱敏 / 还原） | 内置本地代理（SQLite 历史统计与 SVG 趋势） |
-| :---: | :---: |
-| <img src="docs/assets/workbench-zh.png" alt="Rmask 工作台（中文）" width="410"> | <img src="docs/assets/proxy-zh.png" alt="Rmask 本地代理（中文）" width="410"> |
-| 双栏高亮与占位符实时对照，支持选中手动脱敏（`⌘M`）与粘贴自动切换还原。 | 默认关闭，开启后监听 `127.0.0.1:8787`，含今日/7天/30天/全部统计与 SVG 趋势图。 |
+**统一工作台（自动识别脱敏 / 还原）** — 双栏实时高亮与占位符对照，支持点击切换保留/脱敏、选中手动脱敏（`⌘M`）与粘贴含占位符内容自动切换还原（`⌘1` / `⌘2`）。
+
+<p align="center">
+  <img src="docs/assets/workbench-zh.png" alt="Rmask 工作台（中文）" width="820">
+</p>
+
+**内置本地代理（SQLite 历史统计与 SVG 趋势）** — 默认关闭，开启后监听 `127.0.0.1:8787`，提供「今日 / 近 7 天 / 近 30 天 / 全部」统计、纯 SVG 每日趋势图与可复制的客户端环境变量。
+
+<p align="center">
+  <img src="docs/assets/proxy-zh.png" alt="Rmask 本地代理（中文）" width="820">
+</p>
 
 ## 工作原理
 
