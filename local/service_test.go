@@ -19,6 +19,7 @@ import (
 
 	"rmask/core/engine"
 	"rmask/core/policy"
+	"rmask/llm/audit"
 	"rmask/llm/protocol"
 )
 
@@ -757,4 +758,51 @@ func testPolicyWithoutAPIKeys(t *testing.T) *policy.Compiled {
 		t.Fatal(err)
 	}
 	return p
+}
+
+func TestOnEventFiresAndRecoversPanic(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`))
+	}))
+	defer up.Close()
+	var mu sync.Mutex
+	var events []audit.Event
+	s := start(t, Options{
+		DataDir:           t.TempDir(),
+		AnthropicUpstream: up.URL,
+		OnEvent: func(e audit.Event) {
+			mu.Lock()
+			events = append(events, e)
+			mu.Unlock()
+			panic("observer boom")
+		},
+	})
+	res, err := http.Post("http://"+s.Addr()+"/v1/messages", "application/json", strings.NewReader(`{"model":"claude-sonnet-4-6","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("forwarded request status = %d, want 200", res.StatusCode)
+	}
+	res2, err := http.Get("http://" + s.Addr() + "/v1/unknown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res2.Body.Close()
+	if res2.StatusCode != 404 {
+		t.Fatalf("rejected request status = %d, want 404", res2.StatusCode)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 2 {
+		t.Fatalf("got %d events, want 2", len(events))
+	}
+	if events[0].Decision != "forward" || events[0].Reason != "ok" {
+		t.Fatalf("event[0] = %s/%s, want forward/ok", events[0].Decision, events[0].Reason)
+	}
+	if events[1].Decision != "reject" || events[1].Reason != "not_found" {
+		t.Fatalf("event[1] = %s/%s, want reject/not_found", events[1].Decision, events[1].Reason)
+	}
 }

@@ -202,6 +202,42 @@ export namespace main {
 	        this.notFound = source["notFound"];
 	    }
 	}
+	export class ProxyStatsHistory {
+	    window: string;
+	    available: boolean;
+	    totals: statsdb.Totals;
+	    daily: statsdb.DailyPoint[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ProxyStatsHistory(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.window = source["window"];
+	        this.available = source["available"];
+	        this.totals = this.convertValues(source["totals"], statsdb.Totals);
+	        this.daily = this.convertValues(source["daily"], statsdb.DailyPoint);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class ProxyStatus {
 	    enabled: boolean;
 	    running: boolean;
@@ -452,6 +488,57 @@ export namespace policy {
 		    }
 		    return a;
 		}
+	}
+
+}
+
+export namespace statsdb {
+	
+	export class DailyPoint {
+	    day: string;
+	    requests: number;
+	    forwarded: number;
+	    rejected: number;
+	    masked: number;
+	    restored: number;
+	    notFound: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DailyPoint(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.day = source["day"];
+	        this.requests = source["requests"];
+	        this.forwarded = source["forwarded"];
+	        this.rejected = source["rejected"];
+	        this.masked = source["masked"];
+	        this.restored = source["restored"];
+	        this.notFound = source["notFound"];
+	    }
+	}
+	export class Totals {
+	    requests: number;
+	    forwarded: number;
+	    rejected: Record<string, number>;
+	    masked: Record<string, number>;
+	    restored: number;
+	    notFound: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Totals(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.requests = source["requests"];
+	        this.forwarded = source["forwarded"];
+	        this.rejected = source["rejected"];
+	        this.masked = source["masked"];
+	        this.restored = source["restored"];
+	        this.notFound = source["notFound"];
+	    }
 	}
 
 }

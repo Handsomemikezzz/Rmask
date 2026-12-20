@@ -90,6 +90,22 @@ export type ProxyStats = {
   restored: number
   notFound: number
 }
+export type StatsWindow = 'today' | '7d' | '30d' | 'all'
+export type DailyPoint = {
+  day: string
+  requests: number
+  forwarded: number
+  rejected: number
+  masked: number
+  restored: number
+  notFound: number
+}
+export type ProxyStatsHistory = {
+  window: StatsWindow
+  available: boolean
+  totals: ProxyStats
+  daily: DailyPoint[] | null
+}
 export type ProxyStatus = {
   enabled: boolean // the saved choice: run while the app runs
   running: boolean
@@ -124,6 +140,8 @@ type Go = {
   ResetPolicy(): Promise<Policy>
   Preview(text: string): Promise<Analysis> // like Analyze, with no side effects
   ProxyStatus(): Promise<ProxyStatus>
+  ProxyStatsHistory(window: StatsWindow): Promise<ProxyStatsHistory>
+  ResetProxyStats(): Promise<void>
   StartProxy(): Promise<ProxyStatus> // a failure is in .error
   StopProxy(): Promise<ProxyStatus>
   SetProxyPort(port: number): Promise<ProxyStatus> // rejects 'invalid port'; a running proxy moves

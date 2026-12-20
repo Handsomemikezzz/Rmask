@@ -33,11 +33,15 @@ export function Preview(arg1:string):Promise<engine.Analysis>;
 
 export function ProxyEnv():Promise<string>;
 
+export function ProxyStatsHistory(arg1:string):Promise<main.ProxyStatsHistory>;
+
 export function ProxyStatus():Promise<main.ProxyStatus>;
 
 export function ReadClipboard():Promise<string>;
 
 export function ResetPolicy():Promise<policy.Config>;
+
+export function ResetProxyStats():Promise<void>;
 
 export function ResetVault():Promise<main.Status>;
 

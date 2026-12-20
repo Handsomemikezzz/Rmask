@@ -5,7 +5,7 @@
 ## 仓库与命令
 
 - `core/`：`rmask/core`，Go 1.24，**仅标准库**。检测（`detect`）、脱敏/还原（`engine`）、加密映射库（`vault`）。不得依赖 `app/`、`gateway/`、UI 或 macOS。
-- `app/`：`rmask/app`，Wails v2 + React/TS 的 macOS 应用，通过 `replace` 引用 `rmask/core`、`rmask/local`、`rmask/llm`；内嵌 `local` 的本地代理（默认关闭，数据在 `<dataDir>/local/`，正式版 KEK 在钥匙串 `dev.rmask.vault` / `local-kek-v1`）。不得依赖 `gateway/`。
+- `app/`：`rmask/app`，Wails v2 + React/TS 的 macOS 应用，通过 `replace` 引用 `rmask/core`、`rmask/local`、`rmask/llm`；内嵌 `local` 的本地代理（默认关闭，数据在 `<dataDir>/local/`，正式版 KEK 在钥匙串 `dev.rmask.vault` / `local-kek-v1`）；历史统计通过 `app/internal/statsdb`（`modernc.org/sqlite`）写入 `<dataDir>/stats.db`（仅无明文计数，fail-open）。不得依赖 `gateway/`。
 - `llm/`：`rmask/llm`，Go 1.24，**仅标准库 + `rmask/core`**（`replace rmask/core => ../core`）。可复用的出站 LLM 脱敏库：三种协议适配（`protocol`）、请求脱敏与响应还原的事务式管线（`filter`，不做上游 HTTP、不持有上游凭据）、作用域映射存储接口与内存实现（`store`，共享契约测试在 `store/storetest`）、身份与作用域（`identity`）、还原授权（`authz`）、密钥（`keys`）、Known 匹配器（`known`）、无明文审计（`audit`）、各外壳共用的错误信封与 SSE 写出（`httpshell`）。不得依赖 `gateway/`、`app/`、`local/` 或任何第三方模块。
 - `gateway/`：`rmask/gateway`，Go 1.24，面向团队内部部署的多租户出站 LLM 脱敏网关（Anthropic Messages、OpenAI Chat Completions、OpenAI Responses），是 `llm/` 之上的企业外壳：虚拟 Key 鉴权、YAML 配置、Redis 存储（`internal/redisstore`）、按租户凭据转发。通过 `replace` 引用 `rmask/core` 与 `rmask/llm`。允许外部依赖，目前有 go-redis 和 yaml.v3。设计与实现状态见 [docs/gateway-plan.md](docs/gateway-plan.md)。
 - `local/`：`rmask/local`，Go 1.24，**仅标准库 + `rmask/core` + `rmask/llm`**。开发者本机运行的单用户脱敏服务（`ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` 指向它），是 `llm/` 之上的本地外壳：原样透传客户端自己的 `x-api-key` / `Authorization`，只监听回环地址并拒绝非回环 Host 与带 `Origin` 的请求，映射写入数据目录的追加日志（`internal/filestore`，只含密文、盲索引与 id，不含明文）。包 `local` 供进程内嵌入（App 已内嵌，见 `app/proxy.go`），CLI 在 `cmd/rmask`。数据目录与失败语义见 [architecture.md](docs/architecture.md#本地服务local)。

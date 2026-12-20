@@ -48,6 +48,7 @@ type App struct {
 	clipUntil time.Time
 
 	proxy *proxyManager // the local proxy (proxy.go); has its own locks
+	stats statsHandle   // fail-open SQLite stats store (stats.go)
 }
 
 // Settings are the app's preferences; they hold nothing sensitive.
@@ -74,6 +75,7 @@ func (a *App) startup(ctx context.Context) {
 	a.loadSettings()
 	a.openVault(false)
 	a.mu.Unlock()
+	_ = a.statsStore()
 	// in the background: the window should not wait for the proxy's key
 	// and journal
 	go a.resumeProxy()
@@ -82,6 +84,7 @@ func (a *App) startup(ctx context.Context) {
 func (a *App) shutdown(context.Context) {
 	// before taking mu: a proxy start in progress may be waiting for it
 	a.shutdownProxy()
+	a.closeStats()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	// a restored secret left on the clipboard by Rmask goes with it
@@ -202,6 +205,7 @@ func (a *App) RetryOpen() Status {
 	a.mu.Lock()
 	a.openVault(false)
 	a.mu.Unlock()
+	_ = a.statsStore()
 	go a.resumeProxy() // it needs the rules, which need the vault's key
 	return a.Status()
 }

@@ -58,6 +58,10 @@ export function ProxyEnv() {
   return window['go']['main']['App']['ProxyEnv']();
 }
 
+export function ProxyStatsHistory(arg1) {
+  return window['go']['main']['App']['ProxyStatsHistory'](arg1);
+}
+
 export function ProxyStatus() {
   return window['go']['main']['App']['ProxyStatus']();
 }
@@ -68,6 +72,10 @@ export function ReadClipboard() {
 
 export function ResetPolicy() {
   return window['go']['main']['App']['ResetPolicy']();
+}
+
+export function ResetProxyStats() {
+  return window['go']['main']['App']['ResetProxyStats']();
 }
 
 export function ResetVault() {

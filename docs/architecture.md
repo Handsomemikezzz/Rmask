@@ -13,7 +13,8 @@
 | `core/policy` | 检测策略的数据、校验（`Validate`）与加密存储（`Store`，`policy.bin`）；`Compile` 生成预编译的只读快照 `Compiled`，可并发使用（[compiled.go](../core/policy/compiled.go)）；错误信息不含词或规则内容 | 应用策略（由 engine 完成）、密钥存放；网关的租户策略存放 |
 | `core/vault` | 映射库唯一权威：加密、原子写、保留策略、冲突拒绝（[vault.go](../core/vault/vault.go)） | 密钥存放（由 `KeyProvider` 提供） |
 | `app/app.go` | UI 可调用的方法（本地代理的方法在 `proxy.go`）；预览期占位符缓存 `pending`；“先落库再复制”的顺序；还原值只在 Go 侧保留；剪贴板定时清除 | 检测和替换逻辑 |
-| `app/proxy.go` | App 内嵌的本地代理（`rmask/local` 的 `Service`）的生命周期：默认关闭；用户打开后启动，开关与端口存 `settings.json`；启动时若上次是开着的就在后台启动；退出时 `Shutdown`；规则保存（`SetPolicy` / `ResetPolicy` / `ResetVault`）后在后台合并为一次 Shutdown → New → Start；失败映射为固定错误码交给界面（`ProxyStatus().error`，自动重启失败另发 `proxy:error` 事件） | 脱敏、提交、还原与转发（来自 `local` / `llm/filter`） |
+| `app/proxy.go` | App 内嵌的本地代理（`rmask/local` 的 `Service`）的生命周期：默认关闭；用户打开后启动，开关与端口存 `settings.json`；启动时若上次是开着的就在后台启动；退出时 `Shutdown`；规则保存（`SetPolicy` / `ResetPolicy` / `ResetVault`）后在后台合并为一次 Shutdown → New → Start；通过 `Options.OnEvent` 将无明文事件交给 `app/stats.go`；失败映射为固定错误码交给界面（`ProxyStatus().error`，自动重启失败另发 `proxy:error` 事件） | 脱敏、提交、还原与转发（来自 `local` / `llm/filter`） |
+| `app/stats.go` / `app/internal/statsdb` | 本地代理的按天与历史统计持久化（纯 Go `modernc.org/sqlite`，`<dataDir>/stats.db`，WAL 模式、0600 权限）；仅保存数值计数、内置类别（自定义类别折叠为 `OTHER`）与白名单拒绝码；直接经 WAL 写入（无后台协程/缓冲丢弃），损坏或不可写时 fail-open 降级 | 明文、占位符、凭据或自定义规则名 |
 | `app/keychain_darwin.go` / `devkey.go` | 正式版密钥存 Keychain（service `dev.rmask.vault`：account `vault-key-v1` 为映射库密钥，account `local-kek-v1` 为本地代理的 KEK，两条目访问控制相同、互不替代）；`rmaskdev` 构建把映射库随机密钥存在 `Rmask-dev/dev.key`，代理 KEK 存在 `Rmask-dev/local/kek.key`（`local.FileKeyProvider`） | — |
 | `app/clipboard_darwin.go` | NSPasteboard 读写；还原结果带 Concealed/Transient 标记；按 `changeCount` 条件清除 | — |
 | `app/frontend` | 展示与交互；通过 [api.ts](../app/frontend/src/api.ts) 调 `window.go.main.App` | 不持有任何映射或还原值的权威副本 |
@@ -30,7 +31,7 @@
 | `gateway/internal/proxy` | 企业外壳：虚拟 Key 鉴权 → 租户查找 → 租户并发槽 → `filter.Match` 选路由 → `filter.Begin` → 带租户托管凭据转发 → 经 `Txn` 回写响应 → 写审计；网关错误信封（[handler.go](../gateway/internal/proxy/handler.go)、[forward.go](../gateway/internal/proxy/forward.go)，含已发送文本记录的上游身份 `routeIdentity`） | 脱敏、提交与还原（来自 `llm/filter`） |
 | `gateway/internal/authn` | 虚拟 Key 鉴权得到 `identity.Principal` | 信任请求体里自报的 tenant |
 | `gateway/internal/config` | 读取 YAML/JSON 静态配置，拒绝未知字段；`storage.backend`；租户策略编译，凭据类不可降级；还原规则的 YAML 解码（转成 `llm/authz` 配置）；上限与保留期 | — |
-| `local`（包） | 本地单用户外壳：选项校验（监听地址默认 `127.0.0.1:8787`，非回环需显式 `AllowNonLoopback`）→ 数据目录加锁 → 打开或首次创建密钥材料 → 回放日志 → `filter.Begin` → 带客户端自己的凭据头转发 → 经 `Txn` 回写响应；拒绝非回环 Host（防 DNS rebinding）和带 `Origin` 的请求（防浏览器 CSRF），未知路径 404 且不转发；`Stats()` 只有计数（[service.go](../local/service.go)、[handler.go](../local/handler.go)、[keys.go](../local/keys.go)） | 脱敏、提交与还原（来自 `llm/filter`）；替客户端补凭据 |
+| `local`（包） | 本地单用户外壳：选项校验（监听地址默认 `127.0.0.1:8787`，非回环需显式 `AllowNonLoopback`）→ 数据目录加锁 → 打开或首次创建密钥材料 → 回放日志 → `filter.Begin` → 带客户端自己的凭据头转发 → 经 `Txn` 回写响应；拒绝非回环 Host（防 DNS rebinding）和带 `Origin` 的请求（防浏览器 CSRF），未知路径 404 且不转发；`Stats()` 只有计数，可选 `Options.OnEvent` 回调通知无明文 `audit.Event`（panic 自动 recover）（[service.go](../local/service.go)、[handler.go](../local/handler.go)、[keys.go](../local/keys.go)） | 脱敏、提交与还原（来自 `llm/filter`）；替客户端补凭据 |
 | `local/internal/filestore` | 本地持久化存储：内存实现的语义 + 追加日志；回放、截断撕裂尾部、超阈值时整体重写（[filestore.go](../local/internal/filestore/filestore.go)）；通过 `storetest.Contract` / `SentContract` | 明文 |
 | `local/cmd/rmask` | CLI：`rmask serve`（`--listen`、`--data-dir`、`--anthropic-upstream`、`--openai-upstream`、`--audit`、`--deny-restore-tool`、`--reject-unscanned-media`、`--allow-non-loopback`）与 `rmask env`；KEK 用 `FileKeyProvider`，存在数据目录的 `kek.key` | — |
 | `gateway/internal/redisstore` | 作用域映射的 Redis 实现，实现 `llm/store` 的 `Store` 与 `SentStore`（[redis.go](../gateway/internal/redisstore/redis.go) + [scope.lua](../gateway/internal/redisstore/scope.lua)、[sent_redis.go](../gateway/internal/redisstore/sent_redis.go)）；`ValidateRedis` 部署预检 | 明文 |
@@ -47,6 +48,7 @@
 | 本地代理的 KEK | `keychainKEK.KEK`（只在 `create=true` 时新建：代理数据目录里既无 `keys.json` 也无映射；条目已存在则沿用） | 登录钥匙串 service `dev.rmask.vault`、account `local-kek-v1`；`rmaskdev` 为 `<dataDir>/local/kek.key` | 缺失而 `keys.json` 存在 → 不新建，代理报 `key_unavailable`；`ResetVault` 只删 `vault-key-v1`，不动它（已实现，`TestLocalKEKItem`） |
 | 本地代理的数据 | `local.Service`（见下方「本地服务」） | `<dataDir>/local/`：`lock`、`keys.json`、`mappings.journal`、`sent.bin`（开发版另有 `kek.key`） | 与 App 的 `vault.bin` 互不相通：代理的映射不进入映射库，映射库的映射也不被代理使用 |
 | 本地代理的运行状态与计数 | `proxyManager` | 进程内存 | 计数自 App 启动累计（跨重启相加），只有数目 |
+| 本地代理的历史统计计数 | `statsdb.Store`（经 `app/stats.go` 写入） | `<dataDir>/stats.db`（SQLite WAL，0600） | 按本机自然日聚合的无明文计数；损坏或写失败时 fail-open 降级，不影响代理运行 |
 | 检测策略 | `policy.Store.Save`（经 `App.SetPolicy` / `ResetPolicy`） | `policy.bin`（`RMP1` + nonce + AES-256-GCM，密钥由库密钥 HMAC 派生） | 唯一权威状态；不在 `settings.json`。校验失败或写失败时文件与内存都不变（已实现，`TestStoreSaveRefusesInvalidAndChangesNothing`、`TestStoreFailedWriteKeepsPolicy`） |
 
 网关（`gateway/`，管线在 `llm/`）的权威状态如下。设计见 [gateway-plan.md §3.4](gateway-plan.md#34-网关的权威状态)，Phase 0 的实现差异见 [§8.2](gateway-plan.md#82-已落地的契约与-17-的设计相比有补充或改动)。

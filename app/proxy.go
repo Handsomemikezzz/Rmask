@@ -279,7 +279,7 @@ func (a *App) startProxyLocked() bool {
 	}
 	probe := &kekProbe{inner: p.keys(dir)}
 	svc, err := local.New(local.Options{DataDir: dir, Listen: proxyListen(port), KeyProvider: probe, Policy: rules,
-		AnthropicUpstream: p.anthropic, OpenAIUpstream: p.openai, Client: p.client})
+		AnthropicUpstream: p.anthropic, OpenAIUpstream: p.openai, Client: p.client, OnEvent: a.recordProxyEvent})
 	if err != nil {
 		p.fail(newErrorCode(err, probe.failed))
 		return false

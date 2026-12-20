@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"net"
 	"net/http"
 	"strings"
@@ -61,6 +62,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		event.Latency = time.Since(start)
 		s.stats.record(event)
+		if s.onEvent != nil {
+			ev := cloneAuditEvent(event)
+			func() {
+				defer func() { _ = recover() }()
+				s.onEvent(ev)
+			}()
+		}
 		if s.audit != nil {
 			func() {
 				defer func() { _ = recover() }()
@@ -198,4 +206,13 @@ func (s *Service) forward(w *httpshell.ResponseWriter, client http.Header, query
 		return
 	}
 	httpshell.WriteBody(w, res.StatusCode, out)
+}
+
+func cloneAuditEvent(e *audit.Event) audit.Event {
+	out := *e
+	out.Hits = maps.Clone(e.Hits)
+	out.Restored = maps.Clone(e.Restored)
+	out.NotFound = maps.Clone(e.NotFound)
+	out.Media = maps.Clone(e.Media)
+	return out
 }

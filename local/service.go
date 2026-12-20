@@ -102,6 +102,9 @@ type Options struct {
 	RejectUnscannedMedia bool
 	// Audit receives one JSON line per request without values (nil: none).
 	Audit io.Writer
+	// OnEvent receives a value-free audit.Event after each request finishes.
+	// Panics are recovered so observers cannot disrupt proxying. Nil disables.
+	OnEvent func(audit.Event)
 	// Logger receives operational messages without values (nil: discard).
 	Logger *slog.Logger
 	// Client sends upstream requests (nil: a default client). Redirects are
@@ -120,6 +123,7 @@ type Service struct {
 	anyIP       bool
 	logger      *slog.Logger
 	audit       *audit.Logger
+	onEvent     func(audit.Event)
 	client      *http.Client
 	db          *filestore.Store
 	filter      *filter.Filter
@@ -241,7 +245,7 @@ func New(o Options) (*Service, error) {
 	if o.Audit != nil {
 		auditLog = audit.New(o.Audit)
 	}
-	s := &Service{listen: o.Listen, anyIP: o.AllowNonLoopback, logger: o.Logger, audit: auditLog, client: &client,
+	s := &Service{listen: o.Listen, anyIP: o.AllowNonLoopback, logger: o.Logger, audit: auditLog, onEvent: o.OnEvent, client: &client,
 		db: db, filter: f, lock: lock, slots: make(chan struct{}, maxConcurrent),
 		routes: map[string]*route{"anthropic": anthropic, "openai": openai},
 		settings: filter.Settings{Keys: ring, Policy: o.Policy, Restore: restorePolicy, AllowUnscannedMedia: !o.RejectUnscannedMedia,
