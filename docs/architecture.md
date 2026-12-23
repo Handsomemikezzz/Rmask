@@ -107,7 +107,7 @@
 
 ### 1. 脱敏并复制（风险：泄漏原值、映射丢失）— 已实现
 
-触发：MaskView 复制（⌘↵）→ `api.CopyMasked(text, ignore, include)` → [`App.CopyMasked`](../app/app.go)。
+触发：WorkbenchView 复制（⌘↵）→ `api.CopyMasked(text, ignore, include)` → [`App.CopyMasked`](../app/app.go)。
 
 1. `App.analyze` 用 vault + `pending` 组成的 `mappings` 调 `engine.Analyze`；已知值（`vault.Known()`）以原占位符复用。
 2. `engine.Analyze`：任一 Detector 报错 → 整体返回错误；生成输出后 `verify` 要求“输出不含可重复的已脱敏值”且 `Restore(输出) == Restore(输入)`，否则 `ErrUnsafe`。
@@ -120,7 +120,7 @@
 
 ### 2. 还原、显示与复制（风险：真实凭据外泄到界面或剪贴板历史）— 已实现
 
-触发：RestoreView 输入 → `api.Restore` → [`App.Restore`](../app/app.go)。
+触发：WorkbenchView 输入 → `api.Restore` → [`App.Restore`](../app/app.go)。
 
 1. `engine.Restore(text, vault)` 只替换精确占位符（容忍大小写、粘连）；`not-found` / `kind-changed` / `damaged` 保持原样并报告，不猜测。
 2. App 把 `restored` 段的文本清空后再交给前端；真实值只在 `RevealRestored`（用户点眼睛）时返回。
@@ -194,7 +194,7 @@
 
 ## 未覆盖或证据不足的边界
 
-- 前端组件（MaskView/RestoreView 的高亮、点击保留/脱敏、⌘M）没有测试；只能通过 `make dev` 手工验证。
+- 前端组件（WorkbenchView 的高亮、点击保留/脱敏、⌘M）没有测试；只能通过 `make dev` 手工验证。
 - 检测规则细节（[rules.go](../core/detect/rules.go)、[fields.go](../core/detect/fields.go)、[cjk.go](../core/detect/cjk.go)、[heuristic.go](../core/detect/heuristic.go)）本次只确认了与 engine 的接口和语料测试的存在，未逐条核对。
 - 没有 CI；所有“通过”结论都来自本地运行。
 - 网关的真实 SDK 回放（`TestSDKReplay` 默认跳过）、extended thinking 的逐模型验证、Redis 主从切换故障注入、8192 复用上限压测都还没有实测，见 [gateway-plan.md §8.4](gateway-plan.md#84-71-门禁的当前状态)。

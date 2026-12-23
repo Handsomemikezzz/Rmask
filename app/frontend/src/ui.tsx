@@ -155,7 +155,6 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
 
 // ---- bits -----------------------------------------------------------------
 
-export const Kbd = ({ children }: { children: React.ReactNode }) => <span className="kbd-box">{children}</span>
 
 export function useDebounced<T>(value: T, ms: number): T {
   const [v, setV] = useState(value)
